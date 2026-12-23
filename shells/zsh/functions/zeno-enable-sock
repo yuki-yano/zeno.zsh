@@ -1,6 +1,7 @@
 #autoload
 
 export ZENO_PID=
+typeset -g ZENO_PID_START_TIME=
 
 : ${ZENO_SOCK_DIR:="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/zeno-${UID}"}
 : ${ZENO_SOCK:="${ZENO_SOCK_DIR}/zeno-${$}.sock"}
@@ -94,32 +95,29 @@ function zeno-record-server-pid() {
   emulate -L zsh
 
   local pid="$1" REPLY
-  if zeno-read-process-start-time "$pid"; then
-    print -r -- "$pid $REPLY" >|"${ZENO_SOCK}.pid"
-  else
+  if ! zeno-read-process-start-time "$pid" ||
+    ! { print -r -- "$pid $REPLY" >|"${ZENO_SOCK}.pid" } 2>/dev/null; then
     rm -f "${ZENO_SOCK}.pid"
   fi
 }
 
 # Set REPLY to the PID of the server, or to an empty string if it is unknown.
+# The start time is checked, so the PID is not one reused by another process.
 function zeno-find-server-pid() {
   emulate -L zsh
 
   local pid start_time
-  REPLY=
-
-  if [[ ! -r ${ZENO_SOCK}.pid ]]; then
-    REPLY="$ZENO_PID"
-    [[ -n $REPLY ]]
-    return
+  if [[ -r ${ZENO_SOCK}.pid ]]; then
+    read -r pid start_time <"${ZENO_SOCK}.pid"
   fi
 
-  read -r pid start_time <"${ZENO_SOCK}.pid"
-  if [[ $pid == <1-> ]] && zeno-read-process-start-time "$pid" &&
-    [[ $REPLY == "$start_time" ]]; then
-    REPLY="$pid"
-    return 0
-  fi
+  for pid start_time in "$pid" "$start_time" "$ZENO_PID" "$ZENO_PID_START_TIME"; do
+    if [[ $pid == <1-> ]] && zeno-read-process-start-time "$pid" &&
+      [[ $REPLY == "$start_time" ]]; then
+      REPLY="$pid"
+      return 0
+    fi
+  done
 
   REPLY=
   return 1
@@ -135,6 +133,7 @@ function zeno-reset-socket-state() {
   fi
 
   ZENO_PID=
+  ZENO_PID_START_TIME=
   rm -f "$ZENO_SOCK" "${ZENO_SOCK}.pid"
 }
 
@@ -194,6 +193,7 @@ function zeno-stop-server() {
   fi
 
   ZENO_PID=
+  ZENO_PID_START_TIME=
   rm -f "$ZENO_SOCK" "${ZENO_SOCK}.pid"
 }
 
@@ -202,7 +202,7 @@ function zeno-onchpwd() {
 }
 
 function zeno-set-pid() {
-  local recorded_pid start_time
+  local recorded_pid start_time REPLY
   if [[ -r ${ZENO_SOCK}.pid ]]; then
     read -r recorded_pid start_time <"${ZENO_SOCK}.pid"
   fi
@@ -214,6 +214,9 @@ function zeno-set-pid() {
 
   if [[ -z $ZENO_PID && -S $ZENO_SOCK ]]; then
     export ZENO_PID=$(zeno-client "--zeno-mode=pid")
+    if [[ -n $ZENO_PID ]] && zeno-read-process-start-time "$ZENO_PID"; then
+      ZENO_PID_START_TIME="$REPLY"
+    fi
 
     # The recorded PID differs if ZENO_SERVER_BIN runs the server as a child,
     # or if the server was started by zeno-history-client.

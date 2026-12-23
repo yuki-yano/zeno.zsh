@@ -329,7 +329,7 @@ describe("zsh socket client behavior", () => {
     });
   }
 
-  it("does not kill an unrelated process that reuses the recorded PID", async () => {
+  it("kills only a process whose start time matches", async () => {
     if (!await hasZsh()) {
       return;
     }
@@ -347,11 +347,23 @@ describe("zsh socket client behavior", () => {
         `export ZENO_SOCK_DIR=${shellQuote(tempDir)}`,
         "zeno-enable-sock",
         "function check() {",
+        "  local REPLY pid start_time",
         "  sleep 30 >/dev/null 2>&1 &!",
-        "  local pid=$!",
-        '  zeno-record-server-pid "$pid"',
-        '  [[ $2 == reused ]] && print -r -- "$pid other-start-time" >"$ZENO_SOCK.pid"',
+        "  pid=$!",
+        '  zeno-read-process-start-time "$pid"',
+        '  start_time="$REPLY"',
         '  ZENO_PID="$pid"',
+        "  ZENO_PID_START_TIME=other",
+        '  case "$2" in',
+        '    recorded) print -r -- "$pid $start_time" >"$ZENO_SOCK.pid" ;;',
+        '    recorded-reused) print -r -- "$pid other" >"$ZENO_SOCK.pid" ;;',
+        '    cached) ZENO_PID_START_TIME="$start_time" ;;',
+        "    cached-reused) ;;",
+        "    empty-record)",
+        '      : >"$ZENO_SOCK.pid"',
+        '      ZENO_PID_START_TIME="$start_time"',
+        "      ;;",
+        "  esac",
         '  "$1"',
         "  sleep 0.2",
         '  if kill -0 "$pid" 2>/dev/null; then',
@@ -361,10 +373,10 @@ describe("zsh socket client behavior", () => {
         "    print -rn -- killed",
         "  fi",
         "}",
-        'zeno-test-print-kv "STOP_SAME" "$(check zeno-stop-server same)"',
-        'zeno-test-print-kv "STOP_REUSED" "$(check zeno-stop-server reused)"',
-        'zeno-test-print-kv "RESET_SAME" "$(check zeno-reset-socket-state same)"',
-        'zeno-test-print-kv "RESET_REUSED" "$(check zeno-reset-socket-state reused)"',
+        "for state in recorded recorded-reused cached cached-reused empty-record; do",
+        '  zeno-test-print-kv "stop $state" "$(check zeno-stop-server $state)"',
+        '  zeno-test-print-kv "reset $state" "$(check zeno-reset-socket-state $state)"',
+        "done",
         "",
       ].join("\n");
 
@@ -372,10 +384,16 @@ describe("zsh socket client behavior", () => {
       const parsed = parseNullSeparatedPairs(result.stdout);
 
       assertEquals(parsed, {
-        STOP_SAME: "killed",
-        STOP_REUSED: "alive",
-        RESET_SAME: "killed",
-        RESET_REUSED: "alive",
+        "stop recorded": "killed",
+        "reset recorded": "killed",
+        "stop recorded-reused": "alive",
+        "reset recorded-reused": "alive",
+        "stop cached": "killed",
+        "reset cached": "killed",
+        "stop cached-reused": "alive",
+        "reset cached-reused": "alive",
+        "stop empty-record": "killed",
+        "reset empty-record": "killed",
       });
     } finally {
       await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
