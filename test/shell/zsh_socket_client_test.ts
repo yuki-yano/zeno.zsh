@@ -2,6 +2,7 @@ import { assert, assertEquals, describe, it, path } from "../deps.ts";
 import {
   hasZsh,
   parseNullSeparatedPairs,
+  REPO_ROOT,
   shellQuote,
   ZSH_FUNCTIONS_DIR,
 } from "./zsh_test_utils.ts";
@@ -229,6 +230,154 @@ describe("zsh socket client behavior", () => {
       assertEquals(parsed.RESET_CALLS, "2");
     } finally {
       listener.close();
+      await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
+    }
+  });
+
+  // Pause the server to simulate a slow response.
+  const pausedServerCases = [
+    {
+      name: "ZENO_PID is empty",
+      steps: ["request", "pause-and-request"],
+    },
+    {
+      name: "ZENO_PID is set",
+      steps: ["request", "zeno-set-pid", "pause-and-request"],
+    },
+    {
+      name: "the server was already replaced in a subshell",
+      steps: [
+        "request",
+        "zeno-set-pid",
+        "pause-and-request",
+        "pause-and-request",
+      ],
+    },
+  ];
+
+  for (const { name, steps } of pausedServerCases) {
+    it(`leaves no server behind after a client timeout when ${name}`, async () => {
+      if (!await hasZsh()) {
+        return;
+      }
+
+      const tempDir = await Deno.makeTempDir({ prefix: "zeno-zsh-orphan-" });
+
+      try {
+        const script = [
+          "emulate -L zsh",
+          "function add-zsh-hook() { :; }",
+          ...createZshPrintHelpers(),
+          `fpath=(${shellQuote(ZSH_FUNCTIONS_DIR)} $fpath)`,
+          "autoload -Uz zeno-enable-sock zeno-call-client-and-fallback",
+          'function zeno() { print -r -- "fallback" }',
+          `export ZENO_ROOT=${shellQuote(REPO_ROOT)}`,
+          `export ZENO_SOCK=${shellQuote(path.join(tempDir, "zeno.sock"))}`,
+          `export ZENO_SOCK_DIR=${shellQuote(tempDir)}`,
+          "export ZENO_CLIENT_TIMEOUT_SECONDS=1",
+          "unset ZENO_DISABLE_SOCK ZENO_SERVER_BIN",
+          "zeno-enable-sock",
+          "typeset -a PIDS",
+          "typeset OUTPUT",
+          // Widgets call the client in a command substitution.
+          "function request() {",
+          "  OUTPUT=$(zeno-call-client-and-fallback --zeno-mode=pid)",
+          '  PIDS+=("$OUTPUT")',
+          "}",
+          "function pause-and-request() {",
+          "  local paused_pid=$PIDS[-1]",
+          '  kill -STOP "$paused_pid"',
+          "  request",
+          '  kill -CONT "$paused_pid" 2>/dev/null',
+          "}",
+          ...steps,
+          "zeno-stop-server",
+          // Init may take a moment to reap the killed processes.
+          "typeset -a alive",
+          "for i in {1..40}; do",
+          "  alive=()",
+          "  for pid in $PIDS; do",
+          '    kill -0 "$pid" 2>/dev/null && alive+=("$pid")',
+          "  done",
+          "  (( $#alive )) || break",
+          "  sleep 0.05",
+          "done",
+          "(( $#alive )) && kill -KILL $alive",
+          "typeset -aU started=(${PIDS:#fallback})",
+          'zeno-test-print-kv "STARTED" "$#started"',
+          'zeno-test-print-kv "ALIVE" "$#alive"',
+          'zeno-test-print-kv "FILES" "$(ls -A "$ZENO_SOCK_DIR")"',
+          "",
+        ].join("\n");
+
+        const result = await runZshScript(script);
+        const parsed = parseNullSeparatedPairs(result.stdout, [
+          "STARTED",
+          "ALIVE",
+          "FILES",
+        ]);
+
+        const expectedServers = steps.filter((step) =>
+          step.endsWith("request")
+        ).length;
+        assertEquals(parsed.ALIVE, "0");
+        assertEquals(parsed.STARTED, String(expectedServers));
+        assertEquals(parsed.FILES, "");
+      } finally {
+        await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
+      }
+    });
+  }
+
+  it("does not kill an unrelated process that reuses the recorded PID", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const tempDir = await Deno.makeTempDir({ prefix: "zeno-zsh-pid-reuse-" });
+
+    try {
+      const script = [
+        "emulate -L zsh",
+        "function add-zsh-hook() { :; }",
+        ...createZshPrintHelpers(),
+        `fpath=(${shellQuote(ZSH_FUNCTIONS_DIR)} $fpath)`,
+        "autoload -Uz zeno-enable-sock",
+        `export ZENO_SOCK=${shellQuote(path.join(tempDir, "zeno.sock"))}`,
+        `export ZENO_SOCK_DIR=${shellQuote(tempDir)}`,
+        "zeno-enable-sock",
+        "function check() {",
+        "  sleep 30 >/dev/null 2>&1 &!",
+        "  local pid=$!",
+        '  zeno-record-server-pid "$pid"',
+        '  [[ $2 == reused ]] && print -r -- "$pid other-start-time" >"$ZENO_SOCK.pid"',
+        '  ZENO_PID="$pid"',
+        '  "$1"',
+        "  sleep 0.2",
+        '  if kill -0 "$pid" 2>/dev/null; then',
+        '    kill -KILL "$pid"',
+        "    print -rn -- alive",
+        "  else",
+        "    print -rn -- killed",
+        "  fi",
+        "}",
+        'zeno-test-print-kv "STOP_SAME" "$(check zeno-stop-server same)"',
+        'zeno-test-print-kv "STOP_REUSED" "$(check zeno-stop-server reused)"',
+        'zeno-test-print-kv "RESET_SAME" "$(check zeno-reset-socket-state same)"',
+        'zeno-test-print-kv "RESET_REUSED" "$(check zeno-reset-socket-state reused)"',
+        "",
+      ].join("\n");
+
+      const result = await runZshScript(script);
+      const parsed = parseNullSeparatedPairs(result.stdout);
+
+      assertEquals(parsed, {
+        STOP_SAME: "killed",
+        STOP_REUSED: "alive",
+        RESET_SAME: "killed",
+        RESET_REUSED: "alive",
+      });
+    } finally {
       await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
     }
   });
