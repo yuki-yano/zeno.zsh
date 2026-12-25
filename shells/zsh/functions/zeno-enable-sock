@@ -53,6 +53,23 @@ function zeno-is-socket-dir-trusted() {
   [[ -n ${ZENO_SOCK-} ]] && (( $#entry && $#target ))
 }
 
+# A trusted directory such as /tmp can still contain files of other users, and
+# root is able to remove them.
+function zeno-remove-own-files() {
+  emulate -L zsh
+  # With no_case_glob, zsh also lists the parents, which may not be readable.
+  setopt case_glob
+
+  local file
+  local -a own
+  for file in "$@"; do
+    own=( "$file"(Nu${EUID}) )
+    if (( $#own )); then
+      rm -f "$file"
+    fi
+  done
+}
+
 function zeno-client() {
   local REPLY
   local -i isok fd
@@ -114,7 +131,7 @@ function zeno-record-server-pid() {
   local -i fd
   zeno-is-socket-dir-trusted || return 0
 
-  rm -f "${ZENO_SOCK}.pid"
+  zeno-remove-own-files "${ZENO_SOCK}.pid"
   zmodload zsh/system
   # With excl, a symbolic link or a FIFO left by another user is not opened.
   if zeno-read-process-start-time "$pid" &&
@@ -165,7 +182,7 @@ function zeno-clear-socket-state() {
   ZENO_PID_START_TIME=
   # A root shell may have inherited the path of a server run by another user.
   if zeno-is-socket-dir-trusted; then
-    rm -f "$ZENO_SOCK" "${ZENO_SOCK}.pid"
+    zeno-remove-own-files "$ZENO_SOCK" "${ZENO_SOCK}.pid"
   fi
 }
 
@@ -197,8 +214,10 @@ function zeno-start-server() {
   # zeno-enable-sock prints a warning. Widgets call this function repeatedly.
   zeno-is-socket-dir-trusted || return 1
 
-  if [[ -e $ZENO_SOCK ]]; then
-    rm -f "$ZENO_SOCK"
+  zeno-remove-own-files "$ZENO_SOCK"
+  # The socket of another user is left in place, so the path cannot be used.
+  if [[ -e $ZENO_SOCK || -h $ZENO_SOCK ]]; then
+    return 1
   fi
 
   server_bin="${ZENO_SERVER_BIN:-${ZENO_ROOT}/bin/zeno-server}"

@@ -553,6 +553,42 @@ describe("zsh socket client behavior", () => {
     assertEquals(parsed, { FILES: "zeno.sock zeno.sock.pid" });
   });
 
+  it("keeps the files of another user in a trusted directory", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // Only root can change the owner of the files.
+    const id = await new Deno.Command("id", { args: ["-u"] }).output();
+    if (new TextDecoder().decode(id.stdout).trim() !== "0") {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "zmodload zsh/net/socket",
+      'zsocket -l "$ZENO_SOCK"',
+      'print -r -- "1 1" >"$ZENO_SOCK.pid"',
+      'chown 12345 "$ZENO_SOCK" "$ZENO_SOCK.pid"',
+      "print -r -- '#!/bin/sh' >$DIR/server",
+      "print -r -- ': >\"$ZENO_SOCK.started\"' >>$DIR/server",
+      "chmod +x $DIR/server",
+      'export ZENO_SERVER_BIN="$DIR/server"',
+      "autoload -Uz zeno-call-client-and-fallback",
+      "function zeno() { print -rn -- cli; }",
+      'zeno-test-print-kv "OUTPUT" "$(zeno-call-client-and-fallback)"',
+      'zeno-record-server-pid "$$"',
+      "zeno-stop-server",
+      'zeno-test-print-kv "FILES" "$(cd "$DIR" && print -r -- zeno.*)"',
+      'zeno-test-print-kv "RECORD" "$(<"$ZENO_SOCK.pid")"',
+    ]);
+
+    assertEquals(parsed, {
+      OUTPUT: "cli",
+      FILES: "zeno.sock zeno.sock.pid",
+      RECORD: "1 1",
+    });
+  });
+
   it("creates a private socket directory", async () => {
     if (!await hasZsh()) {
       return;
