@@ -227,7 +227,8 @@ describe("zsh socket client behavior", () => {
       assertEquals(parsed.OUTPUT, "fallback:--zeno-mode=pid");
       assertEquals(parsed.CLIENT_CALLS, "1");
       assertEquals(parsed.START_CALLS, "1");
-      assertEquals(parsed.RESET_CALLS, "2");
+      // Not reset after the failed start, as the server may still be starting.
+      assertEquals(parsed.RESET_CALLS, "1");
     } finally {
       listener.close();
       await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
@@ -666,6 +667,98 @@ describe("zsh socket client behavior", () => {
     ]);
 
     assertEquals(parsed, { PID: "", RECORD: "1 1" });
+  });
+
+  it("waits for a slow server instead of replacing it", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "print -r -- '#!/bin/sh' >$DIR/server",
+      "print -r -- 'echo start >>\"$ZENO_SOCK.log\"; sleep 2' >>$DIR/server",
+      "print -r -- 'exec \"$ZENO_ROOT/bin/zeno-server\"' >>$DIR/server",
+      "chmod +x $DIR/server",
+      'export ZENO_SERVER_BIN="$DIR/server"',
+      "autoload -Uz zeno-call-client-and-fallback",
+      "function zeno() { print -rn -- cli; }",
+      // Shorten the wait for the socket.
+      "function sleep() { command sleep 0.01; }",
+      "request=(zeno-call-client-and-fallback --zeno-mode=pid)",
+      'zeno-test-print-kv "FIRST" "$($request 2>/dev/null)"',
+      "unfunction sleep",
+      "pid=$($request 2>/dev/null)",
+      "[[ $pid == <1-> ]] && answered=yes",
+      'zeno-test-print-kv "ANSWERED" "$answered"',
+      'zeno-test-print-kv "LOG" "$(<"$ZENO_SOCK.log")"',
+      "zeno-stop-server",
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+    ]);
+
+    assertEquals(parsed, {
+      FIRST: "cli",
+      ANSWERED: "yes",
+      LOG: "start",
+      ALIVE: "no",
+    });
+  });
+
+  it("replaces a server that does not create its socket for too long", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "command sleep 30 >/dev/null 2>&1 &!",
+      "pid=$!",
+      'zeno-record-server-pid "$pid" starting',
+      'touch -t 202001010000 "$ZENO_SOCK.pid"',
+      "zeno-start-server",
+      'zeno-test-print-kv "STARTED" "${ZENO_PID:+yes}"',
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+      "zeno-stop-server",
+    ]);
+
+    assertEquals(parsed, { STARTED: "yes", ALIVE: "no" });
+  });
+
+  it("replaces a running server that has lost its socket", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      'rm "$ZENO_SOCK"',
+      "zeno-start-server",
+      '[[ $ZENO_PID == <1-> && $ZENO_PID != "$pid" ]] && replaced=yes',
+      'zeno-test-print-kv "REPLACED" "$replaced"',
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+      "zeno-stop-server",
+    ]);
+
+    assertEquals(parsed, { REPLACED: "yes", ALIVE: "no" });
+  });
+
+  it("does not treat a zombie as a running process", async () => {
+    // Only Linux has /proc.
+    if (!await hasZsh() || Deno.build.os !== "linux") {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      // `sleep` does not reap the child that it inherits.
+      'sh -c \'sleep 0 & echo $! >"$1"; exec sleep 2\' sh "$DIR/pid" >/dev/null 2>&1 &!',
+      "command sleep 0.5",
+      'pid="$(<"$DIR/pid")"',
+      'kill -0 "$pid" && exists=yes',
+      'zeno-read-process-start-time "$pid" && running=yes',
+      'zeno-test-print-kv "EXISTS" "$exists"',
+      'zeno-test-print-kv "RUNNING" "$running"',
+    ]);
+
+    assertEquals(parsed, { EXISTS: "yes", RUNNING: "" });
   });
 
   it("creates a private socket directory", async () => {

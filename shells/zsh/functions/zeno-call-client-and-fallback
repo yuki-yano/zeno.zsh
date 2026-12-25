@@ -13,6 +13,9 @@ if [[ -z $ZENO_DISABLE_SOCK ]]; then
     return 0
   fi
 
-  zeno-reset-socket-state
+  # Without a socket, the server may still be starting. The next call waits for it.
+  if [[ -S $ZENO_SOCK ]]; then
+    zeno-reset-socket-state
+  fi
 fi
 zeno "$@"
