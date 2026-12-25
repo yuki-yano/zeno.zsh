@@ -296,6 +296,10 @@ function zeno-set-pid() {
 
   if [[ -z $ZENO_PID && -S $ZENO_SOCK ]]; then
     export ZENO_PID=$(zeno-client "--zeno-mode=pid")
+    # The server may reply with an error message.
+    if [[ $ZENO_PID != <1-> ]]; then
+      ZENO_PID=
+    fi
     if [[ -n $ZENO_PID ]] && zeno-read-process-start-time "$ZENO_PID"; then
       ZENO_PID_START_TIME="$REPLY"
     fi

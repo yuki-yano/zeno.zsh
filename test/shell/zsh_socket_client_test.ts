@@ -650,6 +650,24 @@ describe("zsh socket client behavior", () => {
     assertEquals(parsed, { STARTED: "yes", REMOVED: "yes" });
   });
 
+  it("keeps the recorded PID when the server replies with an error", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "zmodload zsh/net/socket",
+      'zsocket -l "$ZENO_SOCK"',
+      'print -r -- "1 1" >"$ZENO_SOCK.pid"',
+      "function zeno-client() { print -r -- $'failure\\nlimit reached'; }",
+      "zeno-set-pid",
+      'zeno-test-print-kv "PID" "$ZENO_PID"',
+      'zeno-test-print-kv "RECORD" "$(<"$ZENO_SOCK.pid")"',
+    ]);
+
+    assertEquals(parsed, { PID: "", RECORD: "1 1" });
+  });
+
   it("creates a private socket directory", async () => {
     if (!await hasZsh()) {
       return;
