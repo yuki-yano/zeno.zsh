@@ -413,7 +413,17 @@ const createCallbackPreviewCommand = (
     }`,
   ];
 
+  // fzf-tmux runs the preview with the environment of the tmux server, which may
+  // hold the socket path of another shell.
+  const socketPath = Deno.env.get("ZENO_DISABLE_SOCK")
+    ? undefined
+    : getEnv().SOCK;
+  const clientEnv = socketPath
+    ? [`env ZENO_SOCK=${quoteForSingleShellArg(socketPath)}`]
+    : [];
+
   const historyClientCommand = [
+    ...clientEnv,
     "zeno-history-client",
     ...commonArgs,
   ].join(" ");

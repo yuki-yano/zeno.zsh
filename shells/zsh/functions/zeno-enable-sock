@@ -3,8 +3,32 @@
 export ZENO_PID=
 typeset -g ZENO_PID_START_TIME=
 
-: ${ZENO_SOCK_DIR:="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/zeno-${UID}"}
-: ${ZENO_SOCK:="${ZENO_SOCK_DIR}/zeno-${$}.sock"}
+# Generated paths are inherited by child shells. Discard them, so that a child
+# shell does not use, and stop on exit, the server of its parent. Paths set by
+# the user differ from the recorded ones and are kept.
+# The PID does not change on `exec zsh`, so the running server is reused.
+if [[ ${ZENO_GENERATED_SOCK_OWNER-} != "$$" ]]; then
+  if [[ ${ZENO_SOCK-} == "${ZENO_GENERATED_SOCK-}" ]]; then
+    ZENO_SOCK=
+  fi
+  if [[ ${ZENO_SOCK_DIR-} == "${ZENO_GENERATED_SOCK_DIR-}" ]]; then
+    ZENO_SOCK_DIR=
+  fi
+  export ZENO_GENERATED_SOCK_OWNER="$$"
+fi
+
+if [[ -z ${ZENO_SOCK_DIR-} ]]; then
+  ZENO_SOCK_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/zeno-${UID}"
+  # A socket path is limited to 103 bytes on macOS, and 107 on Linux.
+  if (( ${#${:-${ZENO_SOCK_DIR}/zeno-$$.sock}} > 103 )); then
+    ZENO_SOCK_DIR="/tmp/zeno-${UID}"
+  fi
+  export ZENO_GENERATED_SOCK_DIR="$ZENO_SOCK_DIR"
+fi
+if [[ -z ${ZENO_SOCK-} ]]; then
+  ZENO_SOCK="${ZENO_SOCK_DIR}/zeno-${$}.sock"
+  export ZENO_GENERATED_SOCK="$ZENO_SOCK"
+fi
 export ZENO_SOCK_DIR
 export ZENO_SOCK
 

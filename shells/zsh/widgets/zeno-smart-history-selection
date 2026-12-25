@@ -161,15 +161,22 @@ zeno_history_profile "setup:scope-script"
 zeno_history_profile "setup:toggle-script"
 zeno_history_profile "setup:delete-script"
 
+# fzf-tmux runs these commands with the environment of the tmux server, which may
+# hold the socket path of another shell.
+local -a client_env
+if [[ -z ${ZENO_DISABLE_SOCK-} && -n ${ZENO_SOCK-} ]]; then
+  client_env=(env "ZENO_SOCK=${ZENO_SOCK}")
+fi
+
 local -a scope_cmd toggle_cmd delete_cmd
-scope_cmd=("${scope_script}" "${state_file}" "${zeno_client}" "$PWD" "$limit" "${session_id}")
+scope_cmd=("${client_env[@]}" "${scope_script}" "${state_file}" "${zeno_client}" "$PWD" "$limit" "${session_id}")
 toggle_cmd=("${toggle_script}" "${state_file}")
-delete_cmd=("${delete_script}" "${zeno_client}")
+delete_cmd=("${client_env[@]}" "${delete_script}" "${zeno_client}")
 local scope_cmd_str=$(printf '%q ' "${scope_cmd[@]}"); scope_cmd_str=${scope_cmd_str% }
 local toggle_cmd_str=$(printf '%q ' "${toggle_cmd[@]}"); toggle_cmd_str=${toggle_cmd_str% }
 local delete_cmd_str=$(printf '%q ' "${delete_cmd[@]}"); delete_cmd_str=${delete_cmd_str% }; delete_cmd_str+=" {1}"
 
-preview_cmd='if [ "{1}" = "__empty__" ]; then printf "No entries\n"; else '"${(q)zeno_client}"' history query --format json --id {1} | tail -n +2; fi'
+preview_cmd='if [ "{1}" = "__empty__" ]; then printf "No entries\n"; else '"${(j: :)${(@q)client_env}} ${(q)zeno_client}"' history query --format json --id {1} | tail -n +2; fi'
 
 local -a fzf_opts
 local fzf_delimiter=$'\u00a0'

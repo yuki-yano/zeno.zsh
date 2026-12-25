@@ -291,6 +291,7 @@ describe("completionCommand with sourceFunction", () => {
   });
 
   it("embeds completion-preview command when previewFunction is configured", async () => {
+    Deno.env.delete("ZENO_SOCK");
     setSettings(withHistoryDefaults({
       snippets: [],
       completions: [{
@@ -342,6 +343,43 @@ describe("completionCommand with sourceFunction", () => {
     assertEquals(output[2].includes('\\"\\${ZENO_ROOT}/src/cli.ts\\"'), true);
     assertEquals(output[5], "none");
     assertEquals(output[6], "u0001");
+  });
+
+  it("passes the socket path to the completion-preview command", async () => {
+    setSettings(withHistoryDefaults({
+      snippets: [],
+      completions: [{
+        name: "preview-function",
+        patterns: ["^pv"],
+        sourceCommand: "printf '%s\\n' value",
+        previewFunction: ({ item }) => item,
+      }],
+    }));
+    const getOptions = async () => {
+      const output: string[] = [];
+      await completionCommand.execute({
+        input: {
+          lbuffer: "pv ",
+          rbuffer: "",
+          snippet: undefined,
+          dir: undefined,
+        },
+        writer: createBufferWriter(output),
+      });
+      return output[2];
+    };
+
+    Deno.env.delete("ZENO_DISABLE_SOCK");
+    Deno.env.set("ZENO_SOCK", "/tmp/my dir/zeno.sock");
+    assertEquals(
+      (await getOptions()).includes(
+        "(env ZENO_SOCK='/tmp/my dir/zeno.sock' zeno-history-client ",
+      ),
+      true,
+    );
+
+    Deno.env.set("ZENO_DISABLE_SOCK", "1");
+    assertEquals((await getOptions()).includes("(zeno-history-client "), true);
   });
 
   it("keeps preview options single-line for multiline lbuffer/rbuffer", async () => {
