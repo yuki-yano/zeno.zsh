@@ -399,4 +399,214 @@ describe("zsh socket client behavior", () => {
       await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
     }
   });
+
+  const runInTempDir = async (lines: string[]) => {
+    const tempDir = await Deno.makeTempDir({ prefix: "zeno-zsh-server-" });
+
+    try {
+      const result = await runZshScript([
+        "function add-zsh-hook() { :; }",
+        ...createZshPrintHelpers(),
+        `DIR=${shellQuote(tempDir)}`,
+        `fpath=(${shellQuote(ZSH_FUNCTIONS_DIR)} $fpath)`,
+        "autoload -Uz zeno-enable-sock",
+        `export ZENO_ROOT=${shellQuote(REPO_ROOT)}`,
+        `export ZENO_SOCK=${shellQuote(path.join(tempDir, "zeno.sock"))}`,
+        `export ZENO_SOCK_DIR=${shellQuote(tempDir)}`,
+        "export ZENO_CLIENT_TIMEOUT_SECONDS=5",
+        "unset ZENO_SERVER_BIN",
+        "zeno-enable-sock",
+        // Print whether the process is alive, and kill it.
+        "function check-alive() {",
+        "  local i",
+        "  for i in {1..20}; do",
+        '    kill -0 "$1" 2>/dev/null || { print -rn -- no; return }',
+        "    sleep 0.05",
+        "  done",
+        '  kill -KILL "$1"',
+        "  print -rn -- yes",
+        "}",
+        ...lines,
+        "",
+      ].join("\n"));
+      return parseNullSeparatedPairs(result.stdout);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
+    }
+  };
+
+  it("does not write or read the PID file through a symbolic link", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      'print -r -- original >"$DIR/target"',
+      // Keep the link in place, as in a directory with the sticky bit.
+      "function rm() { :; }",
+      'ln -s target "$ZENO_SOCK.pid"',
+      'zeno-record-server-pid "$$"',
+      'zeno-test-print-kv "TARGET" "$(<"$DIR/target")"',
+      "sleep 30 >/dev/null 2>&1 &!",
+      "pid=$!",
+      'zeno-read-process-start-time "$pid"',
+      'print -r -- "$pid $REPLY" >"$DIR/target"',
+      "zeno-reset-socket-state",
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+    ]);
+
+    assertEquals(parsed, { TARGET: "original", ALIVE: "yes" });
+  });
+
+  it("does not block on a FIFO in place of the PID file", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "function rm() { :; }",
+      'mkfifo "$ZENO_SOCK.pid"',
+      'zeno-record-server-pid "$$" &',
+      "pid=$!",
+      'zeno-test-print-kv "BLOCKED" "$(check-alive "$pid")"',
+    ]);
+
+    assertEquals(parsed, { BLOCKED: "no" });
+  });
+
+  it("does not connect to an untrusted socket", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      'zeno-test-print-kv "STARTED" "${pid:+yes}"',
+      "ZENO_PID=",
+      "functions -c zeno-is-socket-dir-trusted saved-check",
+      "function zeno-is-socket-dir-trusted() { return 1; }",
+      'zeno-test-print-kv "OUTPUT" "$(zeno-client --zeno-mode=pid)"',
+      "zeno-set-pid",
+      'zeno-test-print-kv "PID" "$ZENO_PID"',
+      "functions -c saved-check zeno-is-socket-dir-trusted",
+      "zeno-stop-server",
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+    ]);
+
+    assertEquals(parsed, { STARTED: "yes", OUTPUT: "", PID: "", ALIVE: "no" });
+  });
+
+  it("zeno-set-pid is silent before the server starts", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "typeset -gi ZERR_CALLS=0",
+      "function TRAPZERR() { (( ++ZERR_CALLS )); }",
+      "setopt nounset ksh_arrays",
+      'zeno-set-pid 2>"$DIR/stderr"',
+      "zeno_status=$?",
+      "unsetopt nounset ksh_arrays",
+      'zeno-test-print-kv "STATUS" "$zeno_status"',
+      'zeno-test-print-kv "ZERR_CALLS" "$ZERR_CALLS"',
+      'zeno-test-print-kv "STDERR" "$(<"$DIR/stderr")"',
+    ]);
+
+    assertEquals(parsed, { STATUS: "0", ZERR_CALLS: "0", STDERR: "" });
+  });
+
+  it("trusts its own directory with no_case_glob and an unreadable parent", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "setopt no_case_glob",
+      'mkdir -p "$DIR/parent/dir"',
+      'chmod 311 "$DIR/parent"',
+      'ZENO_SOCK="$DIR/parent/dir/zeno.sock"',
+      "zeno-is-socket-dir-trusted",
+      "zeno_status=$?",
+      'chmod 700 "$DIR/parent"',
+      'zeno-test-print-kv "STATUS" "$zeno_status"',
+    ]);
+
+    assertEquals(parsed, { STATUS: "0" });
+  });
+
+  it("keeps the files in an untrusted directory", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      ': >"$ZENO_SOCK"',
+      ': >"$ZENO_SOCK.pid"',
+      "function zeno-is-socket-dir-trusted() { return 1; }",
+      "zeno-reset-socket-state",
+      "zeno-stop-server",
+      'zeno-test-print-kv "FILES" "$(cd "$DIR" && print -r -- zeno.*)"',
+    ]);
+
+    assertEquals(parsed, { FILES: "zeno.sock zeno.sock.pid" });
+  });
+
+  it("creates a private socket directory", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "umask 000",
+      'ZENO_SOCK="$DIR/sub/zeno.sock"',
+      "zeno-start-server",
+      "zeno-stop-server",
+      "zmodload -F zsh/stat b:zstat",
+      'zeno-test-print-kv "MODE" "$(zstat -o +mode "$DIR/sub")"',
+    ]);
+
+    assertEquals(parsed, { MODE: "040700" });
+  });
+
+  it("keeps unrelated files when ZENO_SOCK is empty", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      'zeno-test-print-kv "STARTED" "${pid:+yes}"',
+      'cd "$DIR"',
+      "print -r -- original >.pid",
+      "unset ZENO_SOCK",
+      "zeno-set-pid",
+      "zeno-stop-server",
+      "zeno-reset-socket-state",
+      'zeno-test-print-kv "FILE" "$(<.pid)"',
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+    ]);
+
+    assertEquals(parsed, { STARTED: "yes", FILE: "original", ALIVE: "no" });
+  });
+
+  it("stops an unresponsive server with a custom IFS", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "IFS=$'\\n'",
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      'zeno-test-print-kv "STARTED" "${pid:+yes}"',
+      'kill -STOP "$pid"',
+      "zeno-reset-socket-state",
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+    ]);
+
+    assertEquals(parsed, { STARTED: "yes", ALIVE: "no" });
+  });
 });
