@@ -589,6 +589,34 @@ describe("zsh socket client behavior", () => {
     });
   });
 
+  it("does not start a server when another user owns the PID file", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // Only root can change the owner of the file.
+    const id = await new Deno.Command("id", { args: ["-u"] }).output();
+    if (new TextDecoder().decode(id.stdout).trim() !== "0") {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      'print -r -- "1 1" >"$ZENO_SOCK.pid"',
+      'chown 12345 "$ZENO_SOCK.pid"',
+      "zeno-start-server",
+      'zeno-test-print-kv "STATUS" "$?"',
+      'zeno-test-print-kv "FILES" "$(cd "$DIR" && print -r -- zeno.*)"',
+      "zeno-stop-server",
+      'zeno-test-print-kv "RECORD" "$(<"$ZENO_SOCK.pid")"',
+    ]);
+
+    assertEquals(parsed, {
+      STATUS: "1",
+      FILES: "zeno.sock.pid",
+      RECORD: "1 1",
+    });
+  });
+
   it("creates a private socket directory", async () => {
     if (!await hasZsh()) {
       return;

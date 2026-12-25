@@ -201,7 +201,7 @@ function zeno-reset-socket-state() {
 }
 
 function zeno-start-server() {
-  local server_bin
+  local server_bin file
   local -i i
   if [[ -z ${ZENO_SOCK-} ]]; then
     print -u2 -- "zeno: ZENO_SOCK is empty"
@@ -214,11 +214,14 @@ function zeno-start-server() {
   # zeno-enable-sock prints a warning. Widgets call this function repeatedly.
   zeno-is-socket-dir-trusted || return 1
 
-  zeno-remove-own-files "$ZENO_SOCK"
-  # The socket of another user is left in place, so the path cannot be used.
-  if [[ -e $ZENO_SOCK || -h $ZENO_SOCK ]]; then
-    return 1
-  fi
+  zeno-remove-own-files "$ZENO_SOCK" "${ZENO_SOCK}.pid"
+  # The files of another user are left in place. They prevent the server from
+  # listening, or its PID from being recorded.
+  for file in "$ZENO_SOCK" "${ZENO_SOCK}.pid"; do
+    if [[ -e $file || -h $file ]]; then
+      return 1
+    fi
+  done
 
   server_bin="${ZENO_SERVER_BIN:-${ZENO_ROOT}/bin/zeno-server}"
   nohup "${server_bin}" >/dev/null 2>&1 &!
