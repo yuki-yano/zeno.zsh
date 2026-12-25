@@ -53,9 +53,9 @@ function zeno-is-socket-dir-trusted() {
   [[ -n ${ZENO_SOCK-} ]] && (( $#entry && $#target ))
 }
 
-# A trusted directory such as /tmp can still contain files of other users, and
-# root is able to remove them.
-function zeno-remove-own-files() {
+# A trusted directory such as /tmp can still contain files of other users. The
+# sticky bit protects them, except from root.
+function zeno-remove-socket-files() {
   emulate -L zsh
   # With no_case_glob, zsh also lists the parents, which may not be readable.
   setopt case_glob
@@ -64,8 +64,8 @@ function zeno-remove-own-files() {
   local -a own
   for file in "$@"; do
     own=( "$file"(Nu${EUID}) )
-    if (( $#own )); then
-      rm -f "$file"
+    if (( EUID != 0 || $#own )); then
+      rm -f "$file" 2>/dev/null || :
     fi
   done
 }
@@ -131,7 +131,7 @@ function zeno-record-server-pid() {
   local -i fd
   zeno-is-socket-dir-trusted || return 0
 
-  zeno-remove-own-files "${ZENO_SOCK}.pid"
+  zeno-remove-socket-files "${ZENO_SOCK}.pid"
   zmodload zsh/system
   # With excl, a symbolic link or a FIFO left by another user is not opened.
   if zeno-read-process-start-time "$pid" &&
@@ -182,7 +182,7 @@ function zeno-clear-socket-state() {
   ZENO_PID_START_TIME=
   # A root shell may have inherited the path of a server run by another user.
   if zeno-is-socket-dir-trusted; then
-    zeno-remove-own-files "$ZENO_SOCK" "${ZENO_SOCK}.pid"
+    zeno-remove-socket-files "$ZENO_SOCK" "${ZENO_SOCK}.pid"
   fi
 }
 
@@ -214,8 +214,8 @@ function zeno-start-server() {
   # zeno-enable-sock prints a warning. Widgets call this function repeatedly.
   zeno-is-socket-dir-trusted || return 1
 
-  zeno-remove-own-files "$ZENO_SOCK" "${ZENO_SOCK}.pid"
-  # The files of another user are left in place. They prevent the server from
+  zeno-remove-socket-files "$ZENO_SOCK" "${ZENO_SOCK}.pid"
+  # The files of another user may be left in place. They prevent the server from
   # listening, or its PID from being recorded.
   for file in "$ZENO_SOCK" "${ZENO_SOCK}.pid"; do
     if [[ -e $file || -h $file ]]; then

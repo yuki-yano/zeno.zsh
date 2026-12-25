@@ -617,6 +617,39 @@ describe("zsh socket client behavior", () => {
     });
   });
 
+  it("replaces the files of root in its own directory", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // Only root can create the files and then switch to another user.
+    const id = await new Deno.Command("id", { args: ["-u"] }).output();
+    if (new TextDecoder().decode(id.stdout).trim() !== "0") {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      ': >"$ZENO_SOCK"',
+      'print -r -- "1 1" >"$ZENO_SOCK.pid"',
+      "print -r -- '#!/bin/sh' >$DIR/server",
+      "print -r -- ': >\"$ZENO_SOCK.started\"' >>$DIR/server",
+      "chmod +x $DIR/server",
+      'export ZENO_SERVER_BIN="$DIR/server"',
+      'chown 12345 "$DIR"',
+      "(",
+      "  UID=12345",
+      "  function sleep() { command sleep 0.01; }",
+      "  zeno-start-server 2>/dev/null",
+      ")",
+      "[[ -e $ZENO_SOCK.started ]] && started=yes",
+      "[[ -e $ZENO_SOCK ]] || removed=yes",
+      'zeno-test-print-kv "STARTED" "$started"',
+      'zeno-test-print-kv "REMOVED" "$removed"',
+    ]);
+
+    assertEquals(parsed, { STARTED: "yes", REMOVED: "yes" });
+  });
+
   it("creates a private socket directory", async () => {
     if (!await hasZsh()) {
       return;
