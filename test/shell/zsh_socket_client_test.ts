@@ -609,4 +609,47 @@ describe("zsh socket client behavior", () => {
 
     assertEquals(parsed, { STARTED: "yes", ALIVE: "no" });
   });
+
+  it("stops the server when its start time cannot be read", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "function zeno-read-process-start-time() { REPLY=; return 1; }",
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      'zeno-test-print-kv "STARTED" "${pid:+yes}"',
+      "zeno-stop-server",
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+    ]);
+
+    assertEquals(parsed, { STARTED: "yes", ALIVE: "no" });
+  });
+
+  it("stops a server run as a child of ZENO_SERVER_BIN", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "print -r -- '#!/bin/sh' >$DIR/server",
+      "print -r -- '\"$ZENO_ROOT/bin/zeno-server\" & wait' >>$DIR/server",
+      "chmod +x $DIR/server",
+      'export ZENO_SERVER_BIN="$DIR/server"',
+      // Simulate a timeout of the PID request on startup.
+      "functions -c zeno-set-pid saved-set-pid",
+      "function zeno-set-pid() { :; }",
+      "zeno-start-server",
+      "functions -c saved-set-pid zeno-set-pid",
+      "pid=$(zeno-client --zeno-mode=pid)",
+      "zeno-read-server-record",
+      '[[ $pid != "$reply[1]" ]] && differs=yes',
+      "zeno-stop-server",
+      'zeno-test-print-kv "DIFFERS" "$differs"',
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+    ]);
+
+    assertEquals(parsed, { DIFFERS: "yes", ALIVE: "no" });
+  });
 });

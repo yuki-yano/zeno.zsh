@@ -228,10 +228,15 @@ function zeno-stop-server() {
   local pid REPLY
   local -i i
 
+  # The recorded PID may be that of a ZENO_SERVER_BIN that runs the server as a
+  # child. zeno-set-pid asks the server, unless ZENO_PID is already known.
+  zeno-find-server-pid || ZENO_PID=
+  zeno-set-pid
   if zeno-find-server-pid; then
     pid="$REPLY"
-  elif [[ -S $ZENO_SOCK ]]; then
-    pid=$(zeno-client "--zeno-mode=pid")
+  else
+    # The server has just reported this PID, but its start time is unknown.
+    pid="$ZENO_PID"
   fi
 
   if [[ -n $pid ]]; then
