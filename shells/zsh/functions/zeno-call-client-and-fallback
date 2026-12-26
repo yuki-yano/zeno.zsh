@@ -9,10 +9,12 @@ if [[ -z $ZENO_DISABLE_SOCK ]]; then
     zeno-reset-socket-state
   fi
 
-  if zeno-start-server && [[ -S $ZENO_SOCK ]] && zeno-client "$@"; then
-    return 0
+  # If the start fails, the server may still be starting. The next call waits for it.
+  if zeno-start-server; then
+    if zeno-client "$@"; then
+      return 0
+    fi
+    zeno-reset-socket-state
   fi
-
-  zeno-reset-socket-state
 fi
 zeno "$@"
