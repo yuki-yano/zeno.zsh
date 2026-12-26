@@ -1125,6 +1125,31 @@ describe("zsh socket client behavior", () => {
     assertEquals(parsed.CHILD_SERVER_PID, parsed.SERVER_PID);
   });
 
+  it("stops the server only when the main shell exits", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "unfunction add-zsh-hook",
+      "autoload -Uz add-zsh-hook",
+      "zeno-enable-sock",
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      "( exit 0 )",
+      ": $(false || exit 1)",
+      'kill -0 "$pid" 2>/dev/null && subshell=alive',
+      'zeno-test-print-kv "AFTER_SUBSHELL" "$subshell"',
+      "function zeno-test-check() {",
+      '  zeno-test-print-kv "AFTER_EXIT" "$(check-alive "$pid")"',
+      "}",
+      "add-zsh-hook zshexit zeno-test-check",
+      "exit 0",
+    ]);
+
+    assertEquals(parsed, { AFTER_SUBSHELL: "alive", AFTER_EXIT: "no" });
+  });
+
   it("history picker passes the socket path to its commands", async () => {
     if (!await hasZsh()) {
       return;

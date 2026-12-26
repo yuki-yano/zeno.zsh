@@ -331,6 +331,17 @@ function zeno-stop-server() {
   zeno-clear-socket-state
 }
 
+# The hook also runs when a subshell calls `exit`. $$ is still the PID of the
+# main shell there.
+function zeno-onexit() {
+  emulate -L zsh
+
+  zmodload zsh/system
+  if [[ ${sysparams[pid]} == "$$" ]]; then
+    zeno-stop-server
+  fi
+}
+
 function zeno-onchpwd() {
   zeno-client --zeno-mode=chdir --input.dir="$PWD"
 }
@@ -381,10 +392,10 @@ function zeno-refresh-server-pid() {
 autoload -Uz add-zsh-hook
 add-zsh-hook -d precmd zeno-set-pid 2>/dev/null
 add-zsh-hook -d chpwd zeno-onchpwd 2>/dev/null
-add-zsh-hook -d zshexit zeno-stop-server 2>/dev/null
+add-zsh-hook -d zshexit zeno-onexit 2>/dev/null
 add-zsh-hook precmd zeno-set-pid
 add-zsh-hook chpwd zeno-onchpwd
-add-zsh-hook zshexit zeno-stop-server
+add-zsh-hook zshexit zeno-onexit
 
 if [[ -d ${ZENO_SOCK:h} && -z ${ZENO_SOCK_DIR_WARNED-} ]] &&
   ! zeno-is-socket-dir-trusted; then
