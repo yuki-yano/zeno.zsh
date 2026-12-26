@@ -53,6 +53,19 @@ const createZshPrintHelpers = (): string[] => [
   "}",
 ];
 
+// Create an executable for ZENO_SERVER_BIN in $DIR.
+const createServerBin = (...lines: string[]): string[] => [
+  `print -rl -- '#!/bin/sh' ${lines.map(shellQuote).join(" ")} >"$DIR/server"`,
+  'chmod +x "$DIR/server"',
+  'export ZENO_SERVER_BIN="$DIR/server"',
+];
+
+// Deno.uid() requires --allow-sys.
+const isRoot = async (): Promise<boolean> => {
+  const { stdout } = await new Deno.Command("id", { args: ["-u"] }).output();
+  return new TextDecoder().decode(stdout).trim() === "0";
+};
+
 describe("zsh socket client behavior", () => {
   it("zeno-client reads a full response from the socket server", async () => {
     if (!await hasZsh()) {
@@ -560,8 +573,7 @@ describe("zsh socket client behavior", () => {
     }
 
     // Only root can change the owner of the files.
-    const id = await new Deno.Command("id", { args: ["-u"] }).output();
-    if (new TextDecoder().decode(id.stdout).trim() !== "0") {
+    if (!await isRoot()) {
       return;
     }
 
@@ -570,10 +582,7 @@ describe("zsh socket client behavior", () => {
       'zsocket -l "$ZENO_SOCK"',
       'print -r -- "1 1" >"$ZENO_SOCK.pid"',
       'chown 12345 "$ZENO_SOCK" "$ZENO_SOCK.pid"',
-      "print -r -- '#!/bin/sh' >$DIR/server",
-      "print -r -- ': >\"$ZENO_SOCK.started\"' >>$DIR/server",
-      "chmod +x $DIR/server",
-      'export ZENO_SERVER_BIN="$DIR/server"',
+      ...createServerBin(': >"$ZENO_SOCK.started"'),
       "autoload -Uz zeno-call-client-and-fallback",
       "function zeno() { print -rn -- cli; }",
       'zeno-test-print-kv "OUTPUT" "$(zeno-call-client-and-fallback)"',
@@ -596,8 +605,7 @@ describe("zsh socket client behavior", () => {
     }
 
     // Only root can change the owner of the file.
-    const id = await new Deno.Command("id", { args: ["-u"] }).output();
-    if (new TextDecoder().decode(id.stdout).trim() !== "0") {
+    if (!await isRoot()) {
       return;
     }
 
@@ -624,18 +632,14 @@ describe("zsh socket client behavior", () => {
     }
 
     // Only root can create the files and then switch to another user.
-    const id = await new Deno.Command("id", { args: ["-u"] }).output();
-    if (new TextDecoder().decode(id.stdout).trim() !== "0") {
+    if (!await isRoot()) {
       return;
     }
 
     const parsed = await runInTempDir([
       ': >"$ZENO_SOCK"',
       'print -r -- "1 1" >"$ZENO_SOCK.pid"',
-      "print -r -- '#!/bin/sh' >$DIR/server",
-      "print -r -- ': >\"$ZENO_SOCK.started\"' >>$DIR/server",
-      "chmod +x $DIR/server",
-      'export ZENO_SERVER_BIN="$DIR/server"',
+      ...createServerBin(': >"$ZENO_SOCK.started"'),
       'chown 12345 "$DIR"',
       "(",
       "  UID=12345",
@@ -675,11 +679,15 @@ describe("zsh socket client behavior", () => {
     }
 
     const parsed = await runInTempDir([
-      "print -r -- '#!/bin/sh' >$DIR/server",
-      "print -r -- 'echo start >>\"$ZENO_SOCK.log\"; sleep 2' >>$DIR/server",
-      "print -r -- 'exec \"$ZENO_ROOT/bin/zeno-server\"' >>$DIR/server",
-      "chmod +x $DIR/server",
-      'export ZENO_SERVER_BIN="$DIR/server"',
+      ...createServerBin(
+        'echo start >>"$ZENO_SOCK.log"',
+        // Wait for the first request to fail, for up to 10 seconds.
+        "i=0",
+        'while [ ! -e "$ZENO_SOCK.go" ] && [ $i -lt 200 ]; do',
+        "  sleep 0.05; i=$((i + 1))",
+        "done",
+        'exec "$ZENO_ROOT/bin/zeno-server"',
+      ),
       "autoload -Uz zeno-call-client-and-fallback",
       "function zeno() { print -rn -- cli; }",
       // Shorten the wait for the socket.
@@ -687,6 +695,7 @@ describe("zsh socket client behavior", () => {
       "request=(zeno-call-client-and-fallback --zeno-mode=pid)",
       'zeno-test-print-kv "FIRST" "$($request 2>/dev/null)"',
       "unfunction sleep",
+      ': >"$ZENO_SOCK.go"',
       "pid=$($request 2>/dev/null)",
       "[[ $pid == <1-> ]] && answered=yes",
       'zeno-test-print-kv "ANSWERED" "$answered"',
@@ -750,8 +759,11 @@ describe("zsh socket client behavior", () => {
     const parsed = await runInTempDir([
       // `sleep` does not reap the child that it inherits.
       'sh -c \'sleep 0 & echo $! >"$1"; exec sleep 2\' sh "$DIR/pid" >/dev/null 2>&1 &!',
-      "command sleep 0.5",
-      'pid="$(<"$DIR/pid")"',
+      "for i in {1..50}; do",
+      '  { pid="$(<"$DIR/pid")"; stat="$(</proc/$pid/stat)" } 2>/dev/null',
+      '  [[ $stat == *") Z "* ]] && break',
+      "  sleep 0.02",
+      "done",
       'kill -0 "$pid" && exists=yes',
       'zeno-read-process-start-time "$pid" && running=yes',
       'zeno-test-print-kv "EXISTS" "$exists"',
@@ -911,10 +923,7 @@ describe("zsh socket client behavior", () => {
     }
 
     const parsed = await runInTempDir([
-      "print -r -- '#!/bin/sh' >$DIR/server",
-      "print -r -- '\"$ZENO_ROOT/bin/zeno-server\" & wait' >>$DIR/server",
-      "chmod +x $DIR/server",
-      'export ZENO_SERVER_BIN="$DIR/server"',
+      ...createServerBin('"$ZENO_ROOT/bin/zeno-server" & wait'),
       // Simulate a timeout of the PID request on startup.
       "functions -c zeno-set-pid saved-set-pid",
       "function zeno-set-pid() { :; }",

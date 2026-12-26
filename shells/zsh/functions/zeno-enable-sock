@@ -63,6 +63,7 @@ function zeno-remove-socket-files() {
   local file
   local -a own
   for file in "$@"; do
+    [[ -e $file || -h $file ]] || continue
     own=( "$file"(Nu${EUID}) )
     if (( EUID != 0 || $#own )); then
       rm -f "$file" 2>/dev/null || :
@@ -125,6 +126,15 @@ function zeno-read-process-start-time() {
   [[ -n $REPLY ]]
 }
 
+# Check the start time, so that a PID reused by another process does not match.
+function zeno-is-same-process() {
+  emulate -L zsh
+
+  local pid="$1" start_time="$2" REPLY
+  [[ $pid == <1-> ]] && zeno-read-process-start-time "$pid" &&
+    [[ $REPLY == "$start_time" ]]
+}
+
 # The PID is kept in a file because widgets start the server in a subshell,
 # which cannot update ZENO_PID in the parent shell.
 # The second line is "starting" until the server replies.
@@ -162,7 +172,6 @@ function zeno-read-server-record() {
 }
 
 # Set REPLY to the PID of the server, or to an empty string if it is unknown.
-# The start time is checked, so the PID is not one reused by another process.
 function zeno-find-server-pid() {
   emulate -L zsh
 
@@ -171,8 +180,7 @@ function zeno-find-server-pid() {
   zeno-read-server-record
 
   for pid start_time in "${reply[1]-}" "${reply[2]-}" "$ZENO_PID" "$ZENO_PID_START_TIME"; do
-    if [[ $pid == <1-> ]] && zeno-read-process-start-time "$pid" &&
-      [[ $REPLY == "$start_time" ]]; then
+    if zeno-is-same-process "$pid" "$start_time"; then
       REPLY="$pid"
       return 0
     fi
@@ -213,18 +221,16 @@ function zeno-is-server-starting() {
   # With no_case_glob, zsh also lists the parents, which may not be readable.
   setopt case_glob
 
-  local REPLY
   local -a recent reply
   recent=( "${ZENO_SOCK}.pid"(Nms-60) )
   [[ ! -S $ZENO_SOCK ]] && (( $#recent )) || return 1
 
   zeno-read-server-record
-  [[ ${reply[3]-} == starting && $reply[1] == <1-> ]] &&
-    zeno-read-process-start-time "$reply[1]" && [[ $REPLY == "$reply[2]" ]]
+  [[ ${reply[3]-} == starting ]] && zeno-is-same-process "$reply[1]" "$reply[2]"
 }
 
 function zeno-start-server() {
-  local server_bin file REPLY
+  local server_bin file
   local -i i
   if [[ -z ${ZENO_SOCK-} ]]; then
     print -u2 -- "zeno: ZENO_SOCK is empty"
@@ -238,10 +244,8 @@ function zeno-start-server() {
   zeno-is-socket-dir-trusted || return 1
 
   if ! zeno-is-server-starting; then
-    # Stop the previous server. It may not be recorded if it was started by
-    # zeno-history-client or `zeno server`, so ask for its PID.
-    zeno-find-server-pid || ZENO_PID=
-    zeno-set-pid
+    # Stop the previous server.
+    zeno-refresh-server-pid
     zeno-reset-socket-state
     # The files of another user may be left in place. They prevent the server
     # from listening, or its PID from being recorded.
@@ -279,10 +283,7 @@ function zeno-stop-server() {
   local pid REPLY
   local -i i
 
-  # The recorded PID may be that of a ZENO_SERVER_BIN that runs the server as a
-  # child. zeno-set-pid asks the server, unless ZENO_PID is already known.
-  zeno-find-server-pid || ZENO_PID=
-  zeno-set-pid
+  zeno-refresh-server-pid
   if zeno-find-server-pid; then
     pid="$REPLY"
   else
@@ -323,23 +324,34 @@ function zeno-set-pid() {
     ZENO_PID=
   fi
 
-  if [[ -z $ZENO_PID && -S $ZENO_SOCK ]]; then
-    export ZENO_PID=$(zeno-client "--zeno-mode=pid")
-    # The server may reply with an error message.
-    if [[ $ZENO_PID != <1-> ]]; then
-      ZENO_PID=
-    fi
-    if [[ -n $ZENO_PID ]] && zeno-read-process-start-time "$ZENO_PID"; then
-      ZENO_PID_START_TIME="$REPLY"
-    fi
+  [[ -z $ZENO_PID && -S $ZENO_SOCK ]] || return 0
 
-    # The recorded PID differs if ZENO_SERVER_BIN runs the server as a child,
-    # or if the server was started by zeno-history-client.
-    if [[ -n $ZENO_PID ]] &&
-      [[ $ZENO_PID != "$recorded_pid" || ${reply[3]-} == starting ]]; then
-      zeno-record-server-pid "$ZENO_PID"
-    fi
+  export ZENO_PID=$(zeno-client "--zeno-mode=pid")
+  # The server may reply with an error message.
+  if [[ $ZENO_PID != <1-> ]]; then
+    ZENO_PID=
+    return 0
   fi
+  if zeno-read-process-start-time "$ZENO_PID"; then
+    ZENO_PID_START_TIME="$REPLY"
+  fi
+
+  # The recorded PID differs if ZENO_SERVER_BIN runs the server as a child,
+  # or if the server was started by zeno-history-client.
+  if [[ $ZENO_PID != "$recorded_pid" || ${reply[3]-} == starting ]]; then
+    zeno-record-server-pid "$ZENO_PID"
+  fi
+}
+
+# Ask the server for its PID, unless the known one is still running. The server
+# may have been started by zeno-history-client or `zeno server`, which do not
+# record it, or by a ZENO_SERVER_BIN that runs it as a child.
+function zeno-refresh-server-pid() {
+  emulate -L zsh
+
+  local REPLY
+  zeno-find-server-pid || ZENO_PID=
+  zeno-set-pid
 }
 
 autoload -Uz add-zsh-hook
