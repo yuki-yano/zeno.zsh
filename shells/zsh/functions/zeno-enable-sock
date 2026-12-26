@@ -3,6 +3,45 @@
 export ZENO_PID=
 typeset -g ZENO_PID_START_TIME=
 
+# Check that this user can create a directory, and that no other user can replace
+# it. The directory may be inherited from another user's environment.
+function zeno-is-socket-dir-usable() {
+  emulate -L zsh
+
+  local dir="$1"
+  if [[ -e $dir || -h $dir ]]; then
+    [[ -O $dir && -w $dir && -x $dir ]]
+    return
+  fi
+
+  while [[ ! -e $dir && $dir != "${dir:h}" ]]; do
+    dir="${dir:h}"
+  done
+  [[ -d $dir && -w $dir && -x $dir ]] && [[ -O $dir || -k $dir ]]
+}
+
+# Set REPLY to the directory for a generated socket path.
+function zeno-find-socket-dir() {
+  emulate -L zsh
+  # The length of a socket path is limited in bytes, to 107 on Linux and 103 on
+  # macOS. zsocket may fail to connect to a path of exactly that length.
+  unsetopt multibyte
+
+  local base socket_path
+  local -i max_length=102
+  [[ $OSTYPE == linux* ]] && max_length=106
+
+  for base in "${XDG_RUNTIME_DIR-}" "${TMPDIR-}"; do
+    [[ -n $base ]] || continue
+    REPLY="${base}/zeno-${UID}"
+    socket_path="${REPLY}/zeno-$$.sock"
+    if (( $#socket_path <= max_length )) && zeno-is-socket-dir-usable "$REPLY"; then
+      return 0
+    fi
+  done
+  REPLY="/tmp/zeno-${UID}"
+}
+
 # Generated paths are inherited by child shells. Discard them, so that a child
 # shell does not use, and stop on exit, the server of its parent. Paths set by
 # the user differ from the recorded ones and are kept.
@@ -18,11 +57,9 @@ if [[ ${ZENO_GENERATED_SOCK_OWNER-} != "$$" ]]; then
 fi
 
 if [[ -z ${ZENO_SOCK_DIR-} ]]; then
-  ZENO_SOCK_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/zeno-${UID}"
-  # A socket path is limited to 103 bytes on macOS, and 107 on Linux.
-  if (( ${#${:-${ZENO_SOCK_DIR}/zeno-$$.sock}} > 103 )); then
-    ZENO_SOCK_DIR="/tmp/zeno-${UID}"
-  fi
+  local REPLY
+  zeno-find-socket-dir
+  ZENO_SOCK_DIR="$REPLY"
   export ZENO_GENERATED_SOCK_DIR="$ZENO_SOCK_DIR"
 fi
 if [[ -z ${ZENO_SOCK-} ]]; then

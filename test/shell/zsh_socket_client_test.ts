@@ -1125,6 +1125,134 @@ describe("zsh socket client behavior", () => {
     assertEquals(parsed.CHILD_SERVER_PID, parsed.SERVER_PID);
   });
 
+  // Prints the socket directory that a new shell generates.
+  const generateSocketDir = async (
+    lines: string[],
+    command = "",
+    childLines: string[] = [],
+  ): Promise<{ tempDir: string; parsed: Record<string, string> }> => {
+    // TMPDIR of macOS is too long for a socket path in a subdirectory.
+    const tempDir = await Deno.makeTempDir({
+      dir: "/tmp",
+      prefix: "zeno-zsh-dir-",
+    });
+
+    try {
+      const result = await runZshScript([
+        `DIR=${shellQuote(tempDir)}`,
+        "unset ZENO_SOCK ZENO_SOCK_DIR XDG_RUNTIME_DIR TMPDIR",
+        "unset ZENO_GENERATED_SOCK ZENO_GENERATED_SOCK_DIR ZENO_GENERATED_SOCK_OWNER",
+        ...lines,
+        `${command} zsh -fc ${
+          shellQuote([
+            ...createZshPrintHelpers(),
+            "function add-zsh-hook() { :; }",
+            `fpath=(${shellQuote(ZSH_FUNCTIONS_DIR)} $fpath)`,
+            "autoload -Uz zeno-enable-sock",
+            "zeno-enable-sock 2>/dev/null",
+            'zeno-test-print-kv "UID" "$UID"',
+            'zeno-test-print-kv "SOCK_DIR" "$ZENO_SOCK_DIR"',
+            ...childLines,
+          ].join("\n"))
+        }`,
+        "",
+      ].join("\n"));
+      return { tempDir, parsed: parseNullSeparatedPairs(result.stdout) };
+    } finally {
+      await Deno.chmod(tempDir, 0o700);
+      await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
+    }
+  };
+
+  it("measures the length of the socket path in bytes", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { parsed } = await generateSocketDir([
+      "export LC_ALL=C.UTF-8",
+      `export TMPDIR="$DIR/${"あ".repeat(25)}"`,
+    ]);
+
+    assertEquals(parsed.SOCK_DIR, `/tmp/zeno-${parsed.UID}`);
+  });
+
+  it("connects to the longest generated socket path", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const maxLength = Deno.build.os === "linux" ? 106 : 102;
+    // `exec` keeps the PID, so the length of the socket path is known.
+    const createLines = (length: number) => [
+      'suffix="/zeno-$UID/zeno-$$.sock"',
+      "DIR=/tmp",
+      `export TMPDIR="$DIR/\${(l:$(( ${length} - $#DIR - 1 - $#suffix ))::x:):-}"`,
+    ];
+
+    const longest = await generateSocketDir(
+      [
+        ...createLines(maxLength),
+        `export ZENO_ROOT=${
+          shellQuote(REPO_ROOT)
+        } ZENO_CLIENT_TIMEOUT_SECONDS=5`,
+        "unset ZENO_SERVER_BIN",
+      ],
+      "exec",
+      [
+        "zeno-start-server",
+        'zeno-test-print-kv "LENGTH" "$#ZENO_SOCK"',
+        'zeno-test-print-kv "SERVER" "${$(zeno-client --zeno-mode=pid):+running}"',
+        "zeno-stop-server",
+        'rm -rf "$TMPDIR"',
+      ],
+    );
+    assertEquals(longest.parsed.LENGTH, `${maxLength}`);
+    assertEquals(longest.parsed.SERVER, "running");
+
+    const tooLong = await generateSocketDir(
+      createLines(maxLength + 1),
+      "exec",
+    );
+    assertEquals(tooLong.parsed.SOCK_DIR, `/tmp/zeno-${tooLong.parsed.UID}`);
+  });
+
+  it("does not use a runtime directory of another user", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // Root can write to any directory, so change the owner instead.
+    const deny = await isRoot()
+      ? 'chown 12345 "$DIR/run"'
+      : 'chmod 500 "$DIR/run"';
+    const { tempDir, parsed } = await generateSocketDir([
+      'mkdir -m 700 "$DIR/run" "$DIR/tmp"',
+      deny,
+      // The directory may not exist yet.
+      'export XDG_RUNTIME_DIR="$DIR/run/new" TMPDIR="$DIR/tmp/new"',
+    ]);
+
+    assertEquals(
+      parsed.SOCK_DIR,
+      path.join(tempDir, "tmp/new", `zeno-${parsed.UID}`),
+    );
+  });
+
+  it("uses its own socket directory in a runtime directory that it cannot write to", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { tempDir, parsed } = await generateSocketDir([
+      'mkdir -m 700 "$DIR/zeno-$UID"',
+      'chmod 500 "$DIR"',
+      'export XDG_RUNTIME_DIR="$DIR"',
+    ]);
+
+    assertEquals(parsed.SOCK_DIR, path.join(tempDir, `zeno-${parsed.UID}`));
+  });
+
   it("stops the server only when the main shell exits", async () => {
     if (!await hasZsh()) {
       return;
