@@ -1253,6 +1253,27 @@ describe("zsh socket client behavior", () => {
     assertEquals(parsed.SOCK_DIR, path.join(tempDir, `zeno-${parsed.UID}`));
   });
 
+  it("regenerates the socket path when exec changes the user", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // Only root can switch to another user.
+    if (!await isRoot() || Deno.build.os !== "linux") {
+      return;
+    }
+
+    const { parsed } = await generateSocketDir([
+      "function add-zsh-hook() { :; }",
+      `fpath=(${shellQuote(ZSH_FUNCTIONS_DIR)} $fpath)`,
+      "autoload -Uz zeno-enable-sock",
+      "zeno-enable-sock",
+    ], "exec setpriv --reuid 12345 --regid 12345 --clear-groups");
+
+    assertEquals(parsed.UID, "12345");
+    assertEquals(parsed.SOCK_DIR, "/tmp/zeno-12345");
+  });
+
   it("stops the server only when the main shell exits", async () => {
     if (!await hasZsh()) {
       return;
