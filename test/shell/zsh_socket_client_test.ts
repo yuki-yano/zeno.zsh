@@ -761,6 +761,76 @@ describe("zsh socket client behavior", () => {
     assertEquals(parsed, { EXISTS: "yes", RUNNING: "" });
   });
 
+  it("stops the previous server when started again", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "zeno-start-server",
+      "recorded=$ZENO_PID",
+      "zeno-start-server",
+      "unrecorded=$ZENO_PID",
+      'rm "$ZENO_SOCK.pid"',
+      "ZENO_PID=",
+      "zeno-start-server",
+      'zeno-test-print-kv "STARTED" "${ZENO_PID:+yes}"',
+      'zeno-test-print-kv "RECORDED" "$(check-alive "$recorded")"',
+      'zeno-test-print-kv "UNRECORDED" "$(check-alive "$unrecorded")"',
+      "zeno-stop-server",
+    ]);
+
+    assertEquals(parsed, { STARTED: "yes", RECORDED: "no", UNRECORDED: "no" });
+  });
+
+  it("stops a server that replaced the recorded one when started again", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "zeno-start-server",
+      "old=$ZENO_PID",
+      'kill -KILL "$old"',
+      'check-alive "$old" >/dev/null',
+      'rm "$ZENO_SOCK"',
+      // Start a server without updating ZENO_PID and the PID file.
+      'nohup "$ZENO_ROOT/bin/zeno-server" >/dev/null 2>&1 &!',
+      "for i in {1..50}; do [[ -S $ZENO_SOCK ]] && break; sleep 0.1; done",
+      "pid=$(zeno-client --zeno-mode=pid)",
+      '[[ $pid == <1-> && $ZENO_PID == "$old" ]] && replaced=yes',
+      "zeno-start-server",
+      'zeno-test-print-kv "REPLACED" "$replaced"',
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+      "zeno-stop-server",
+    ]);
+
+    assertEquals(parsed, { REPLACED: "yes", ALIVE: "no" });
+  });
+
+  it("keeps REPLY of the caller", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "typeset -g REPLY=user",
+      "typeset -ga reply=(user)",
+      "autoload -Uz zeno-call-client-and-fallback",
+      "zeno-call-client-and-fallback --zeno-mode=pid >/dev/null",
+      "zeno-set-pid",
+      'zeno-test-print-kv "STARTED" "${ZENO_PID:+yes}"',
+      "zeno-start-server",
+      "zeno-reset-socket-state",
+      "zeno-start-server",
+      "zeno-stop-server",
+      'zeno-test-print-kv "REPLY" "$REPLY"',
+      'zeno-test-print-kv "ARRAY" "$reply"',
+    ]);
+
+    assertEquals(parsed, { STARTED: "yes", REPLY: "user", ARRAY: "user" });
+  });
+
   it("creates a private socket directory", async () => {
     if (!await hasZsh()) {
       return;

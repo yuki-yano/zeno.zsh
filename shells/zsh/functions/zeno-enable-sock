@@ -224,7 +224,7 @@ function zeno-is-server-starting() {
 }
 
 function zeno-start-server() {
-  local server_bin file
+  local server_bin file REPLY
   local -i i
   if [[ -z ${ZENO_SOCK-} ]]; then
     print -u2 -- "zeno: ZENO_SOCK is empty"
@@ -238,11 +238,11 @@ function zeno-start-server() {
   zeno-is-socket-dir-trusted || return 1
 
   if ! zeno-is-server-starting; then
-    if [[ ! -S $ZENO_SOCK ]]; then
-      # Stop a server that has lost its socket, or has never created it.
-      zeno-reset-socket-state
-    fi
-    zeno-remove-socket-files "$ZENO_SOCK" "${ZENO_SOCK}.pid"
+    # Stop the previous server. It may not be recorded if it was started by
+    # zeno-history-client or `zeno server`, so ask for its PID.
+    zeno-find-server-pid || ZENO_PID=
+    zeno-set-pid
+    zeno-reset-socket-state
     # The files of another user may be left in place. They prevent the server
     # from listening, or its PID from being recorded.
     for file in "$ZENO_SOCK" "${ZENO_SOCK}.pid"; do
