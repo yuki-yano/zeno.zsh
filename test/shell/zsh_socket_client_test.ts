@@ -1299,12 +1299,9 @@ describe("zsh socket client behavior", () => {
     assertEquals(parsed, { AFTER_SUBSHELL: "alive", AFTER_EXIT: "no" });
   });
 
-  it("history picker passes the socket path to its commands", async () => {
-    if (!await hasZsh()) {
-      return;
-    }
-
-    const parsed = await runInTempDir([
+  // Runs the history picker with a stub of fzf, and collects its commands.
+  const runHistoryPicker = async (setup: string[]) =>
+    await runInTempDir([
       "print -r -- '#!/bin/sh' >$DIR/fzf",
       'print -r -- \'printf "%s\\n" "$@" >"$DIR/args"; exit 1\' >>$DIR/fzf',
       "chmod +x $DIR/fzf",
@@ -1314,6 +1311,7 @@ describe("zsh socket client behavior", () => {
       "unset ZENO_DISABLE_SOCK",
       'ZENO_HISTORY_FZF_COMMAND_CACHE=("$DIR/fzf")',
       "function zle() { :; }",
+      ...setup,
       "autoload -Uz " +
       shellQuote(
         path.join(
@@ -1326,10 +1324,47 @@ describe("zsh socket client behavior", () => {
       // fzf-tmux runs the commands with the environment of the tmux server.
       "typeset -a calls=(${(M)${(f)args}:#*(zeno-history-client|smart-history-(scope|delete))*})",
       'typeset -a passed=(${(M)calls:#*"env ZENO_SOCK=$ZENO_SOCK "*})',
+      'typeset -a disabled=(${(M)calls:#*"env ZENO_DISABLE_SOCK=1 "*})',
       'zeno-test-print-kv "CALLS" "$#calls"',
       'zeno-test-print-kv "PASSED" "$#passed"',
+      'zeno-test-print-kv "DISABLED" "$#disabled"',
+      'zeno-test-print-kv "SERVER" "${$(zeno-client --zeno-mode=pid):+running}"',
+      "zeno-stop-server",
     ]);
 
-    assertEquals(parsed, { CALLS: "4", PASSED: "4" });
+  it("history picker starts the server and passes its path", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    assertEquals(await runHistoryPicker([]), {
+      CALLS: "4",
+      PASSED: "4",
+      DISABLED: "0",
+      SERVER: "running",
+    });
   });
+
+  for (
+    const [name, setup] of [
+      ["the socket is disabled", ["export ZENO_DISABLE_SOCK=1"]],
+      ["the server cannot start", [
+        "function sleep() { :; }",
+        ...createServerBin("exit 1"),
+      ]],
+    ] as const
+  ) {
+    it(`history picker does not use a socket when ${name}`, async () => {
+      if (!await hasZsh()) {
+        return;
+      }
+
+      assertEquals(await runHistoryPicker([...setup]), {
+        CALLS: "4",
+        PASSED: "0",
+        DISABLED: "4",
+        SERVER: "",
+      });
+    });
+  }
 });

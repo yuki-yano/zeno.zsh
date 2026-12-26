@@ -345,7 +345,7 @@ describe("completionCommand with sourceFunction", () => {
     assertEquals(output[6], "u0001");
   });
 
-  it("passes the socket path to the completion-preview command", async () => {
+  it("passes the socket settings to the completion-preview command", async () => {
     setSettings(withHistoryDefaults({
       snippets: [],
       completions: [{
@@ -379,7 +379,12 @@ describe("completionCommand with sourceFunction", () => {
     );
 
     Deno.env.set("ZENO_DISABLE_SOCK", "1");
-    assertEquals((await getOptions()).includes("(zeno-history-client "), true);
+    assertEquals(
+      (await getOptions()).includes(
+        "(env ZENO_DISABLE_SOCK=1 zeno-history-client ",
+      ),
+      true,
+    );
   });
 
   it("keeps preview options single-line for multiline lbuffer/rbuffer", async () => {
