@@ -757,8 +757,14 @@ describe("zsh socket client behavior", () => {
     }
 
     const parsed = await runInTempDir([
-      // `sleep` does not reap the child that it inherits.
-      'sh -c \'sleep 0 & echo $! >"$1"; exec sleep 2\' sh "$DIR/pid" >/dev/null 2>&1 &!',
+      // `sleep` does not reap the child that it inherits. The child exits after
+      // `exec`, because `sh` could reap it before that.
+      `sh -c ${
+        shellQuote(
+          '(while read -r c </proc/$$/comm && [ "$c" != sleep ]; do :; done) & ' +
+            'echo $! >"$1"; exec sleep 2',
+        )
+      } sh "$DIR/pid" >/dev/null 2>&1 &!`,
       "for i in {1..50}; do",
       '  { pid="$(<"$DIR/pid")"; stat="$(</proc/$pid/stat)" } 2>/dev/null',
       '  [[ $stat == *") Z "* ]] && break',
