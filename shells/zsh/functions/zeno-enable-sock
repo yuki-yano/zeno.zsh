@@ -10,7 +10,7 @@ function zeno-is-socket-dir-usable() {
 
   local dir="$1"
   if [[ -e $dir || -h $dir ]]; then
-    [[ -O $dir && -w $dir && -x $dir ]]
+    [[ -d $dir && -O $dir && -w $dir && -x $dir ]]
     return
   fi
 

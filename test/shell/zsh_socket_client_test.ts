@@ -1239,6 +1239,24 @@ describe("zsh socket client behavior", () => {
     );
   });
 
+  it("does not use a file in place of the socket directory", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { tempDir, parsed } = await generateSocketDir([
+      'mkdir -m 700 "$DIR/run" "$DIR/tmp"',
+      ': >"$DIR/run/zeno-$UID"',
+      'chmod 700 "$DIR/run/zeno-$UID"',
+      'export XDG_RUNTIME_DIR="$DIR/run" TMPDIR="$DIR/tmp"',
+    ]);
+
+    assertEquals(
+      parsed.SOCK_DIR,
+      path.join(tempDir, "tmp", `zeno-${parsed.UID}`),
+    );
+  });
+
   it("uses its own socket directory in a runtime directory that it cannot write to", async () => {
     if (!await hasZsh()) {
       return;
