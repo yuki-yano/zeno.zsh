@@ -170,10 +170,10 @@ zeno_history_profile "setup:toggle-script"
 zeno_history_profile "setup:delete-script"
 
 # fzf-tmux runs these commands with the environment of the tmux server, which may
-# hold the socket path of another shell.
+# hold the socket path of another shell or ZENO_DISABLE_SOCK.
 local -a client_env
 if (( use_sock )); then
-  client_env=(env "ZENO_SOCK=${ZENO_SOCK}")
+  client_env=(env -u ZENO_DISABLE_SOCK "ZENO_SOCK=${ZENO_SOCK}")
 else
   client_env=(env "ZENO_DISABLE_SOCK=1")
 fi

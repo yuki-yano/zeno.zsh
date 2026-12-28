@@ -1341,7 +1341,7 @@ describe("zsh socket client behavior", () => {
       'args="$(<"$DIR/args")"',
       // fzf-tmux runs the commands with the environment of the tmux server.
       "typeset -a calls=(${(M)${(f)args}:#*(zeno-history-client|smart-history-(scope|delete))*})",
-      'typeset -a passed=(${(M)calls:#*"env ZENO_SOCK=$ZENO_SOCK "*})',
+      'typeset -a passed=(${(M)calls:#*"env -u ZENO_DISABLE_SOCK ZENO_SOCK=$ZENO_SOCK "*})',
       'typeset -a disabled=(${(M)calls:#*"env ZENO_DISABLE_SOCK=1 "*})',
       'zeno-test-print-kv "CALLS" "$#calls"',
       'zeno-test-print-kv "PASSED" "$#passed"',

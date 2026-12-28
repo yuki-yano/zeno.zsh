@@ -292,6 +292,7 @@ describe("completionCommand with sourceFunction", () => {
 
   it("embeds completion-preview command when previewFunction is configured", async () => {
     Deno.env.delete("ZENO_SOCK");
+    Deno.env.delete("ZENO_DISABLE_SOCK");
     setSettings(withHistoryDefaults({
       snippets: [],
       completions: [{
@@ -373,7 +374,7 @@ describe("completionCommand with sourceFunction", () => {
     Deno.env.set("ZENO_SOCK", "/tmp/my dir/zeno.sock");
     assertEquals(
       (await getOptions()).includes(
-        "(env ZENO_SOCK='/tmp/my dir/zeno.sock' zeno-history-client ",
+        "(env -u ZENO_DISABLE_SOCK ZENO_SOCK='/tmp/my dir/zeno.sock' zeno-history-client ",
       ),
       true,
     );
