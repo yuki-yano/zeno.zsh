@@ -25,9 +25,8 @@ if (( $+functions[zeno-enable-sock] )) && [[ -z ${ZENO_DISABLE_SOCK-} ]]; then
   # gets the environment of the tmux server.
   if zeno-client --zeno-mode=pid >/dev/null 2>&1; then
     use_sock=1
-  else
-    zeno-reset-socket-state
-    zeno-start-server 2>/dev/null && use_sock=1
+  elif zeno-start-server 2>/dev/null; then
+    use_sock=1
   fi
 fi
 

@@ -1363,6 +1363,39 @@ describe("zsh socket client behavior", () => {
     });
   });
 
+  it("history picker waits for a server that is still starting", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runHistoryPicker([
+      ...createServerBin(
+        // Fail if the picker replaces the first server.
+        '[ ! -e "$ZENO_SOCK.started" ] || exit 1',
+        ': >"$ZENO_SOCK.started"',
+        // Wait for the first start to time out, for up to 10 seconds.
+        "i=0",
+        'while [ ! -e "$ZENO_SOCK.go" ] && [ $i -lt 200 ]; do',
+        "  sleep 0.05; i=$((i + 1))",
+        "done",
+        "sleep 1",
+        'exec "$ZENO_ROOT/bin/zeno-server"',
+      ),
+      // Shorten the wait for the socket.
+      "function sleep() { command sleep 0.01; }",
+      "zeno-start-server 2>/dev/null",
+      "unfunction sleep",
+      ': >"$ZENO_SOCK.go"',
+    ]);
+
+    assertEquals(parsed, {
+      CALLS: "4",
+      PASSED: "4",
+      DISABLED: "0",
+      SERVER: "running",
+    });
+  });
+
   for (
     const [name, setup] of [
       ["the socket is disabled", ["export ZENO_DISABLE_SOCK=1"]],
