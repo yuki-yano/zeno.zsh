@@ -1317,6 +1317,32 @@ describe("zsh socket client behavior", () => {
     assertEquals(parsed, { AFTER_SUBSHELL: "alive", AFTER_EXIT: "no" });
   });
 
+  it("keeps the server when a zpty exits", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "unfunction add-zsh-hook",
+      "autoload -Uz add-zsh-hook",
+      "zeno-enable-sock",
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      "zmodload zsh/zpty",
+      "zpty worker 'exit 0'",
+      // Wait for the exit, for up to 10 seconds.
+      "for i in {1..200}; do",
+      "  zpty -t worker 2>/dev/null || break",
+      "  sleep 0.05",
+      "done",
+      'zeno-test-print-kv "EXITED" "$(( i < 200 ))"',
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+      "zeno-stop-server",
+    ]);
+
+    assertEquals(parsed, { EXITED: "1", ALIVE: "yes" });
+  });
+
   // Runs the history picker with a stub of fzf, and collects its commands.
   const runHistoryPicker = async (setup: string[]) =>
     await runInTempDir([

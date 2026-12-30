@@ -369,13 +369,13 @@ function zeno-stop-server() {
   zeno-clear-socket-state
 }
 
-# The hook also runs when a subshell calls `exit`. $$ is still the PID of the
-# main shell there.
+# The hook also runs when a subshell calls `exit`. Compare with the PID recorded
+# by the main shell, because $$ is the PID of the child in a zpty.
 function zeno-onexit() {
   emulate -L zsh
 
   zmodload zsh/system
-  if [[ ${sysparams[pid]} == "$$" ]]; then
+  if [[ ${sysparams[pid]} == "${ZENO_GENERATED_SOCK_OWNER%%:*}" ]]; then
     zeno-stop-server
   fi
 }
