@@ -945,4 +945,531 @@ describe("zsh socket client behavior", () => {
 
     assertEquals(parsed, { DIFFERS: "yes", ALIVE: "no" });
   });
+
+  // Runs a shell with a running server, and a child shell that enables the
+  // socket, sends a request and stops its server.
+  const runNestedShells = async (
+    options: {
+      parentSetup?: string[];
+      childSetup?: string[];
+      childCommand?: string;
+    } = {},
+  ) => {
+    // TMPDIR of macOS is too long for a socket path in a subdirectory.
+    const tempDir = await Deno.makeTempDir({
+      dir: "/tmp",
+      prefix: "zeno-zsh-nested-",
+    });
+
+    try {
+      const enableLines = [
+        "function add-zsh-hook() { :; }",
+        `fpath=(${shellQuote(ZSH_FUNCTIONS_DIR)} $fpath)`,
+        "autoload -Uz zeno-enable-sock",
+        "zeno-enable-sock",
+      ];
+      const childScript = [
+        ...createZshPrintHelpers(),
+        ...(options.childSetup ?? []),
+        ...enableLines,
+        'zeno-test-print-kv "CHILD_SOCK" "$ZENO_SOCK"',
+        'zeno-test-print-kv "CHILD_SOCK_DIR" "$ZENO_SOCK_DIR"',
+        'zeno-test-print-kv "CHILD_SHELL_PID" "$$"',
+        'zeno-test-print-kv "CHILD_SERVER_PID" "$(zeno-client --zeno-mode=pid)"',
+        "zeno-stop-server",
+        "",
+      ].join("\n");
+
+      const script = [
+        ...createZshPrintHelpers(),
+        `export ZENO_ROOT=${shellQuote(REPO_ROOT)}`,
+        `export XDG_RUNTIME_DIR=${shellQuote(tempDir)}`,
+        "export ZENO_CLIENT_TIMEOUT_SECONDS=5",
+        "unset ZENO_SOCK ZENO_SOCK_DIR ZENO_SERVER_BIN",
+        "unset ZENO_GENERATED_SOCK ZENO_GENERATED_SOCK_DIR ZENO_GENERATED_SOCK_OWNER",
+        ...(options.parentSetup ?? []),
+        ...enableLines,
+        "zeno-start-server",
+        'zeno-test-print-kv "SOCK" "$ZENO_SOCK"',
+        'zeno-test-print-kv "SOCK_DIR" "$ZENO_SOCK_DIR"',
+        'zeno-test-print-kv "UID" "$UID"',
+        'zeno-test-print-kv "SHELL_PID" "$$"',
+        'zeno-test-print-kv "SERVER_PID" "$(zeno-client --zeno-mode=pid)"',
+        `${options.childCommand ?? "zsh -fc"} ${shellQuote(childScript)}`,
+        'zeno-test-print-kv "SERVER_PID_AFTER" "$(zeno-client --zeno-mode=pid)"',
+        "zeno-stop-server",
+        "",
+      ].join("\n");
+
+      const result = await runZshScript(script);
+      return { tempDir, parsed: parseNullSeparatedPairs(result.stdout) };
+    } finally {
+      await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
+    }
+  };
+
+  it("child shell does not stop the server of its parent", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { tempDir, parsed } = await runNestedShells();
+
+    assert(parsed.SERVER_PID !== "");
+    assertEquals(parsed.SERVER_PID_AFTER, parsed.SERVER_PID);
+    assertEquals(parsed.CHILD_SERVER_PID, "");
+    assertEquals(path.dirname(parsed.SOCK_DIR), tempDir);
+    assertEquals(
+      parsed.CHILD_SOCK,
+      path.join(parsed.SOCK_DIR, `zeno-${parsed.CHILD_SHELL_PID}.sock`),
+    );
+  });
+
+  it("child shell regenerates an inherited socket directory", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // The runtime directory differs when the child shell runs as another user.
+    const { tempDir, parsed } = await runNestedShells({
+      childSetup: ['export XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR/other"'],
+    });
+
+    assertEquals(
+      path.dirname(parsed.CHILD_SOCK_DIR),
+      path.join(tempDir, "other"),
+    );
+    assertEquals(path.dirname(parsed.CHILD_SOCK), parsed.CHILD_SOCK_DIR);
+  });
+
+  it("child shell uses a short socket directory when TMPDIR is long", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { parsed } = await runNestedShells({
+      childSetup: [
+        "unset XDG_RUNTIME_DIR",
+        `export TMPDIR=/tmp/${"x".repeat(100)}`,
+      ],
+    });
+
+    assertEquals(parsed.CHILD_SOCK_DIR, `/tmp/zeno-${parsed.UID}`);
+    assertEquals(
+      parsed.CHILD_SOCK,
+      `/tmp/zeno-${parsed.UID}/zeno-${parsed.CHILD_SHELL_PID}.sock`,
+    );
+  });
+
+  it("child shell keeps a socket directory set by the user", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { tempDir, parsed } = await runNestedShells({
+      parentSetup: ['export ZENO_SOCK_DIR="$XDG_RUNTIME_DIR/custom"'],
+    });
+
+    assertEquals(parsed.CHILD_SOCK_DIR, path.join(tempDir, "custom"));
+    assertEquals(
+      parsed.CHILD_SOCK,
+      path.join(tempDir, "custom", `zeno-${parsed.CHILD_SHELL_PID}.sock`),
+    );
+    assert(parsed.SERVER_PID !== "");
+    assertEquals(parsed.SERVER_PID_AFTER, parsed.SERVER_PID);
+  });
+
+  for (const setBy of ["parentSetup", "childSetup"]) {
+    it(`child shell keeps a socket path set by the user in ${setBy}`, async () => {
+      if (!await hasZsh()) {
+        return;
+      }
+
+      const { tempDir, parsed } = await runNestedShells({
+        [setBy]: ['export ZENO_SOCK="$XDG_RUNTIME_DIR/custom.sock"'],
+      });
+
+      assertEquals(parsed.CHILD_SOCK, path.join(tempDir, "custom.sock"));
+    });
+  }
+
+  it("keeps the generated paths when enabled again in the same shell", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // zeno-smart-history-selection enables the socket on every use.
+    const { parsed } = await runNestedShells({
+      childCommand: "eval",
+      childSetup: ['export XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR/other"'],
+    });
+
+    assert(parsed.SERVER_PID !== "");
+    assertEquals(parsed.CHILD_SOCK, parsed.SOCK);
+    assertEquals(parsed.CHILD_SERVER_PID, parsed.SERVER_PID);
+  });
+
+  it("exec zsh reuses the running server", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { parsed } = await runNestedShells({
+      childCommand: "exec zsh -fc",
+      childSetup: ['export XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR/other"'],
+    });
+
+    assert(parsed.SERVER_PID !== "");
+    assertEquals(parsed.CHILD_SHELL_PID, parsed.SHELL_PID);
+    assertEquals(parsed.CHILD_SOCK, parsed.SOCK);
+    assertEquals(parsed.CHILD_SERVER_PID, parsed.SERVER_PID);
+  });
+
+  // Prints the socket directory that a new shell generates.
+  const generateSocketDir = async (
+    lines: string[],
+    command = "",
+    childLines: string[] = [],
+  ): Promise<{ tempDir: string; parsed: Record<string, string> }> => {
+    // TMPDIR of macOS is too long for a socket path in a subdirectory.
+    const tempDir = await Deno.makeTempDir({
+      dir: "/tmp",
+      prefix: "zeno-zsh-dir-",
+    });
+
+    try {
+      const result = await runZshScript([
+        `DIR=${shellQuote(tempDir)}`,
+        "unset ZENO_SOCK ZENO_SOCK_DIR XDG_RUNTIME_DIR TMPDIR",
+        "unset ZENO_GENERATED_SOCK ZENO_GENERATED_SOCK_DIR ZENO_GENERATED_SOCK_OWNER",
+        ...lines,
+        `${command} zsh -fc ${
+          shellQuote([
+            ...createZshPrintHelpers(),
+            "function add-zsh-hook() { :; }",
+            `fpath=(${shellQuote(ZSH_FUNCTIONS_DIR)} $fpath)`,
+            "autoload -Uz zeno-enable-sock",
+            "zeno-enable-sock 2>/dev/null",
+            'zeno-test-print-kv "UID" "$UID"',
+            'zeno-test-print-kv "SOCK_DIR" "$ZENO_SOCK_DIR"',
+            ...childLines,
+          ].join("\n"))
+        }`,
+        "",
+      ].join("\n"));
+      return { tempDir, parsed: parseNullSeparatedPairs(result.stdout) };
+    } finally {
+      await Deno.chmod(tempDir, 0o700);
+      await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
+    }
+  };
+
+  it("measures the length of the socket path in bytes", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { parsed } = await generateSocketDir([
+      "export LC_ALL=C.UTF-8",
+      `export TMPDIR="$DIR/${"あ".repeat(25)}"`,
+    ]);
+
+    assertEquals(parsed.SOCK_DIR, `/tmp/zeno-${parsed.UID}`);
+  });
+
+  it("connects to the longest generated socket path", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const maxLength = Deno.build.os === "linux" ? 106 : 102;
+    // `exec` keeps the PID, so the length of the socket path is known.
+    const createLines = (length: number) => [
+      'suffix="/zeno-$UID/zeno-$$.sock"',
+      "DIR=/tmp",
+      `export TMPDIR="$DIR/\${(l:$(( ${length} - $#DIR - 1 - $#suffix ))::x:):-}"`,
+    ];
+
+    const longest = await generateSocketDir(
+      [
+        ...createLines(maxLength),
+        `export ZENO_ROOT=${
+          shellQuote(REPO_ROOT)
+        } ZENO_CLIENT_TIMEOUT_SECONDS=5`,
+        "unset ZENO_SERVER_BIN",
+      ],
+      "exec",
+      [
+        "zeno-start-server",
+        'zeno-test-print-kv "LENGTH" "$#ZENO_SOCK"',
+        'zeno-test-print-kv "SERVER" "${$(zeno-client --zeno-mode=pid):+running}"',
+        "zeno-stop-server",
+        'rm -rf "$TMPDIR"',
+      ],
+    );
+    assertEquals(longest.parsed.LENGTH, `${maxLength}`);
+    assertEquals(longest.parsed.SERVER, "running");
+
+    const tooLong = await generateSocketDir(
+      createLines(maxLength + 1),
+      "exec",
+    );
+    assertEquals(tooLong.parsed.SOCK_DIR, `/tmp/zeno-${tooLong.parsed.UID}`);
+  });
+
+  it("does not use a runtime directory of another user", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // Root can write to any directory, so change the owner instead.
+    const deny = await isRoot()
+      ? 'chown 12345 "$DIR/run"'
+      : 'chmod 500 "$DIR/run"';
+    const { tempDir, parsed } = await generateSocketDir([
+      'mkdir -m 700 "$DIR/run" "$DIR/tmp"',
+      deny,
+      // The directory may not exist yet.
+      'export XDG_RUNTIME_DIR="$DIR/run/new" TMPDIR="$DIR/tmp/new"',
+    ]);
+
+    assertEquals(
+      parsed.SOCK_DIR,
+      path.join(tempDir, "tmp/new", `zeno-${parsed.UID}`),
+    );
+  });
+
+  it("does not use a file in place of the socket directory", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { tempDir, parsed } = await generateSocketDir([
+      'mkdir -m 700 "$DIR/run" "$DIR/tmp"',
+      ': >"$DIR/run/zeno-$UID"',
+      'chmod 700 "$DIR/run/zeno-$UID"',
+      'export XDG_RUNTIME_DIR="$DIR/run" TMPDIR="$DIR/tmp"',
+    ]);
+
+    assertEquals(
+      parsed.SOCK_DIR,
+      path.join(tempDir, "tmp", `zeno-${parsed.UID}`),
+    );
+  });
+
+  it("uses its own socket directory in a runtime directory that it cannot write to", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const { tempDir, parsed } = await generateSocketDir([
+      'mkdir -m 700 "$DIR/zeno-$UID"',
+      'chmod 500 "$DIR"',
+      'export XDG_RUNTIME_DIR="$DIR"',
+    ]);
+
+    assertEquals(parsed.SOCK_DIR, path.join(tempDir, `zeno-${parsed.UID}`));
+  });
+
+  it("regenerates the socket path when exec changes the user", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    // Only root can switch to another user.
+    if (!await isRoot() || Deno.build.os !== "linux") {
+      return;
+    }
+
+    const { parsed } = await generateSocketDir([
+      "function add-zsh-hook() { :; }",
+      `fpath=(${shellQuote(ZSH_FUNCTIONS_DIR)} $fpath)`,
+      "autoload -Uz zeno-enable-sock",
+      "zeno-enable-sock",
+    ], "exec setpriv --reuid 12345 --regid 12345 --clear-groups");
+
+    assertEquals(parsed.UID, "12345");
+    assertEquals(parsed.SOCK_DIR, "/tmp/zeno-12345");
+  });
+
+  it("stops the server only when the main shell exits", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "unfunction add-zsh-hook",
+      "autoload -Uz add-zsh-hook",
+      "zeno-enable-sock",
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      "( exit 0 )",
+      ": $(false || exit 1)",
+      'kill -0 "$pid" 2>/dev/null && subshell=alive',
+      'zeno-test-print-kv "AFTER_SUBSHELL" "$subshell"',
+      "function zeno-test-check() {",
+      '  zeno-test-print-kv "AFTER_EXIT" "$(check-alive "$pid")"',
+      "}",
+      "add-zsh-hook zshexit zeno-test-check",
+      "exit 0",
+    ]);
+
+    assertEquals(parsed, { AFTER_SUBSHELL: "alive", AFTER_EXIT: "no" });
+  });
+
+  it("keeps the server when a zpty exits", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runInTempDir([
+      "unfunction add-zsh-hook",
+      "autoload -Uz add-zsh-hook",
+      "zeno-enable-sock",
+      "zeno-start-server",
+      "pid=$ZENO_PID",
+      "zmodload zsh/zpty",
+      "zpty worker 'exit 0'",
+      // Wait for the exit, for up to 10 seconds.
+      "for i in {1..200}; do",
+      "  zpty -t worker 2>/dev/null || break",
+      "  sleep 0.05",
+      "done",
+      'zeno-test-print-kv "EXITED" "$(( i < 200 ))"',
+      'zeno-test-print-kv "ALIVE" "$(check-alive "$pid")"',
+      "zeno-stop-server",
+    ]);
+
+    assertEquals(parsed, { EXITED: "1", ALIVE: "yes" });
+  });
+
+  // Runs the history picker with a stub of fzf, and collects its commands.
+  const runHistoryPicker = async (setup: string[]) =>
+    await runInTempDir([
+      "print -r -- '#!/bin/sh' >$DIR/fzf",
+      'print -r -- \'printf "%s\\n" "$@" >"$DIR/args"; exit 1\' >>$DIR/fzf',
+      "chmod +x $DIR/fzf",
+      "export DIR",
+      // The widget uses a non-ASCII delimiter.
+      "export LC_ALL=C.UTF-8",
+      "unset ZENO_DISABLE_SOCK",
+      'ZENO_HISTORY_FZF_COMMAND_CACHE=("$DIR/fzf")',
+      "function zle() { :; }",
+      ...setup,
+      "autoload -Uz " +
+      shellQuote(
+        path.join(
+          REPO_ROOT,
+          "shells/zsh/widgets/zeno-smart-history-selection",
+        ),
+      ),
+      "zeno-smart-history-selection",
+      'args="$(<"$DIR/args")"',
+      // fzf-tmux runs the commands with the environment of the tmux server.
+      "typeset -a calls=(${(M)${(f)args}:#*(zeno-history-client|smart-history-(scope|delete))*})",
+      'typeset -a passed=(${(M)calls:#*"env -u ZENO_DISABLE_SOCK ZENO_SOCK=$ZENO_SOCK "*})',
+      'typeset -a disabled=(${(M)calls:#*"env ZENO_DISABLE_SOCK=1 "*})',
+      'zeno-test-print-kv "CALLS" "$#calls"',
+      'zeno-test-print-kv "PASSED" "$#passed"',
+      'zeno-test-print-kv "DISABLED" "$#disabled"',
+      'zeno-test-print-kv "SERVER" "${$(zeno-client --zeno-mode=pid):+running}"',
+      "zeno-stop-server",
+    ]);
+
+  it("history picker starts the server and passes its path", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    assertEquals(await runHistoryPicker([]), {
+      CALLS: "4",
+      PASSED: "4",
+      DISABLED: "0",
+      SERVER: "running",
+    });
+  });
+
+  it("history picker waits for a server that is still starting", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runHistoryPicker([
+      ...createServerBin(
+        // Fail if the picker replaces the first server.
+        '[ ! -e "$ZENO_SOCK.started" ] || exit 1',
+        ': >"$ZENO_SOCK.started"',
+        // Wait for the first start to time out, for up to 10 seconds.
+        "i=0",
+        'while [ ! -e "$ZENO_SOCK.go" ] && [ $i -lt 200 ]; do',
+        "  sleep 0.05; i=$((i + 1))",
+        "done",
+        "sleep 1",
+        'exec "$ZENO_ROOT/bin/zeno-server"',
+      ),
+      // Shorten the wait for the socket.
+      "function sleep() { command sleep 0.01; }",
+      "zeno-start-server 2>/dev/null",
+      "unfunction sleep",
+      ': >"$ZENO_SOCK.go"',
+    ]);
+
+    assertEquals(parsed, {
+      CALLS: "4",
+      PASSED: "4",
+      DISABLED: "0",
+      SERVER: "running",
+    });
+  });
+
+  it("history picker keeps a busy server", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runHistoryPicker([
+      ...createServerBin(
+        // Fail if the picker replaces the first server.
+        '[ ! -e "$ZENO_SOCK.started" ] || exit 1',
+        ': >"$ZENO_SOCK.started"',
+        'exec "$ZENO_ROOT/bin/zeno-server"',
+      ),
+      "zeno-start-server",
+      "ZENO_CLIENT_TIMEOUT_SECONDS=1",
+      'kill -STOP "$ZENO_PID"',
+      // Resume the server when fzf opens.
+      'fzf=("${(@f)$(<"$DIR/fzf")}")',
+      'print -rl -- "$fzf[1]" "kill -CONT $ZENO_PID" "$fzf[2]" >"$DIR/fzf"',
+    ]);
+
+    assertEquals(parsed, {
+      CALLS: "4",
+      PASSED: "4",
+      DISABLED: "0",
+      SERVER: "running",
+    });
+  });
+
+  for (
+    const [name, setup] of [
+      ["the socket is disabled", ["export ZENO_DISABLE_SOCK=1"]],
+      ["the server cannot start", [
+        "function sleep() { :; }",
+        ...createServerBin("exit 1"),
+      ]],
+    ] as const
+  ) {
+    it(`history picker does not use a socket when ${name}`, async () => {
+      if (!await hasZsh()) {
+        return;
+      }
+
+      assertEquals(await runHistoryPicker([...setup]), {
+        CALLS: "4",
+        PASSED: "0",
+        DISABLED: "4",
+        SERVER: "",
+      });
+    });
+  }
 });
