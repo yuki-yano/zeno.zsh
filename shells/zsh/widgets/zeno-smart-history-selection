@@ -23,7 +23,10 @@ if (( $+functions[zeno-enable-sock] )) && [[ -z ${ZENO_DISABLE_SOCK-} ]]; then
   zeno-enable-sock
   # Otherwise zeno-history-client starts the server, and under fzf-tmux the server
   # gets the environment of the tmux server.
-  if zeno-client --zeno-mode=pid >/dev/null 2>&1; then
+  zeno-client --zeno-mode=pid >/dev/null 2>&1
+  # A server that accepts the connection but times out is busy. Starting a server
+  # would stop it.
+  if (( $? == 0 || $? == 124 )); then
     use_sock=1
   elif zeno-start-server 2>/dev/null; then
     use_sock=1

@@ -1396,6 +1396,34 @@ describe("zsh socket client behavior", () => {
     });
   });
 
+  it("history picker keeps a busy server", async () => {
+    if (!await hasZsh()) {
+      return;
+    }
+
+    const parsed = await runHistoryPicker([
+      ...createServerBin(
+        // Fail if the picker replaces the first server.
+        '[ ! -e "$ZENO_SOCK.started" ] || exit 1',
+        ': >"$ZENO_SOCK.started"',
+        'exec "$ZENO_ROOT/bin/zeno-server"',
+      ),
+      "zeno-start-server",
+      "ZENO_CLIENT_TIMEOUT_SECONDS=1",
+      'kill -STOP "$ZENO_PID"',
+      // Resume the server when fzf opens.
+      'fzf=("${(@f)$(<"$DIR/fzf")}")',
+      'print -rl -- "$fzf[1]" "kill -CONT $ZENO_PID" "$fzf[2]" >"$DIR/fzf"',
+    ]);
+
+    assertEquals(parsed, {
+      CALLS: "4",
+      PASSED: "4",
+      DISABLED: "0",
+      SERVER: "running",
+    });
+  });
+
   for (
     const [name, setup] of [
       ["the socket is disabled", ["export ZENO_DISABLE_SOCK=1"]],
