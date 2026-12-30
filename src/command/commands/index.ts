@@ -420,8 +420,10 @@ const createCallbackPreviewCommand = (
     ? ["env ZENO_DISABLE_SOCK=1"]
     : socketPath
     ? [
+      // Split `{}` in the path with an empty string, so that fzf does not replace
+      // it with the selected item.
       `env -u ZENO_DISABLE_SOCK ZENO_SOCK=${
-        quoteForSingleShellArg(socketPath)
+        quoteForSingleShellArg(socketPath).replaceAll("{", "{''")
       }`,
     ]
     : [];

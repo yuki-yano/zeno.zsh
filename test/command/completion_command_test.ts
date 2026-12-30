@@ -379,6 +379,15 @@ describe("completionCommand with sourceFunction", () => {
       true,
     );
 
+    // fzf replaces placeholders such as `{}`.
+    Deno.env.set("ZENO_SOCK", "/tmp/a{}b{q}/zeno.sock");
+    assertEquals(
+      (await getOptions()).includes(
+        "ZENO_SOCK='/tmp/a{''}b{''q}/zeno.sock' zeno-history-client ",
+      ),
+      true,
+    );
+
     Deno.env.set("ZENO_DISABLE_SOCK", "1");
     assertEquals(
       (await getOptions()).includes(
